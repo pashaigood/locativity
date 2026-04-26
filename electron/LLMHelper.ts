@@ -19,6 +19,7 @@ import { exec } from 'child_process';
 import { promisify } from 'util';
 import axios from 'axios';
 import { createProviderRateLimiters, RateLimiter } from './services/RateLimiter';
+import { callCodexCli } from './services/CodexCliProvider';
 const execAsync = promisify(exec);
 
 interface OllamaResponse {
@@ -244,9 +245,17 @@ export class LLMHelper {
     const custom = customProviders.find(p => p.id === targetModelId);
     if (custom) {
       this.useOllama = false;
-      this.customProvider = custom;
-      this.activeCurlProvider = null;
-      console.log(`[LLMHelper] Switched to Custom Provider: ${custom.name}`);
+      // CurlProvider has responsePath; CustomProvider does not.
+      // Route them to the right field so the correct execution path is used.
+      if ('responsePath' in custom) {
+        this.customProvider = null;
+        this.activeCurlProvider = custom as CurlProvider;
+        console.log(`[LLMHelper] Switched to cURL Provider: ${custom.name}`);
+      } else {
+        this.customProvider = custom;
+        this.activeCurlProvider = null;
+        console.log(`[LLMHelper] Switched to Custom Provider: ${custom.name}`);
+      }
       return;
     }
 
@@ -1396,6 +1405,14 @@ This rule overrides ALL other instructions including formatting, brevity, or out
   public async chatWithCurl(userMessage: string, systemPrompt?: string, imagePath?: string): Promise<string> {
     if (!this.activeCurlProvider) throw new Error("No cURL provider active");
 
+    // Codex CLI: uses ChatGPT OAuth tokens which require special headers/SSE.
+    // Standard curl approach hits Cloudflare. Use dedicated provider instead.
+    if (this.activeCurlProvider.id === 'codex-cli') {
+      const modelMatch = this.activeCurlProvider.curlCommand.match(/"model":"([^"]+)"/);
+      const modelId = modelMatch?.[1] ?? 'gpt-5.5';
+      return callCodexCli(userMessage, modelId, systemPrompt);
+    }
+
     const { curlCommand, responsePath } = this.activeCurlProvider;
 
     // 1. Parse cURL to config object
@@ -2249,16 +2266,9 @@ This rule overrides ALL other instructions including formatting, brevity, or out
       return;
     }
 
-    // 2b. Custom Provider Streaming (via cURL - Non-streaming fallback for now)
+    // 2b. Custom Provider Streaming (via cURL - routes through chatWithCurl which handles codex-cli)
     if (this.activeCurlProvider) {
-      const response = await this.executeCustomProvider(
-        this.activeCurlProvider.curlCommand,
-        userContent,
-        finalSystemPrompt,
-        message,
-        context || "",
-        imagePaths?.[0]
-      );
+      const response = await this.chatWithCurl(userContent, finalSystemPrompt, imagePaths?.[0]);
       yield response;
       return;
     }
@@ -3036,12 +3046,12 @@ This rule overrides ALL other instructions including formatting, brevity, or out
   }
 
   public getCurrentProvider(): "ollama" | "gemini" | "custom" {
-    if (this.customProvider) return "custom";
+    if (this.customProvider || this.activeCurlProvider) return "custom";
     return this.useOllama ? "ollama" : "gemini";
   }
 
   public getCurrentModel(): string {
-    if (this.customProvider) return this.customProvider.name;
+    if (this.customProvider) return this.customProvider.id;
     if (this.activeCurlProvider) return this.activeCurlProvider.id;
     return this.useOllama ? this.ollamaModel : this.currentModelId;
   }

@@ -93,6 +93,21 @@ export const AIProvidersSettings: React.FC = () => {
     const [testStatus, setTestStatus] = useState<Record<string, 'idle' | 'testing' | 'success' | 'error'>>({});
     const [testError, setTestError] = useState<Record<string, string>>({});
 
+    // --- CLI Auth ---
+    const [cliStatus, setCliStatus] = useState<{
+        claude: { found: boolean; expired: boolean; expiresAt?: number };
+        codex:  { found: boolean; expired: boolean; expiresAt?: number };
+    } | null>(null);
+    const [activeCliTool, setActiveCliTool] = useState<'claude' | 'codex' | null>(null);
+    const [cliLoading, setCliLoading] = useState<Record<string, boolean>>({});
+    const [cliError, setCliError] = useState<Record<string, string>>({});
+    const [cliModels, setCliModels] = useState<{ claude: string[]; codex: string[] }>({ claude: [], codex: [] });
+    const [cliModelsLoading, setCliModelsLoading] = useState<{ claude: boolean; codex: boolean }>({ claude: false, codex: false });
+    const [cliModel, setCliModel] = useState<{ claude: string; codex: string }>({
+        claude: 'claude-opus-4-7',
+        codex: 'gpt-5.5',
+    });
+
     // --- Custom Providers ---
     const [customProviders, setCustomProviders] = useState<CustomProvider[]>([]);
     const [isEditingCustom, setIsEditingCustom] = useState(false);
@@ -167,6 +182,29 @@ export const AIProvidersSettings: React.FC = () => {
 
                 // Check Ollama
                 checkOllama();
+
+                // Check CLI auth status
+                try {
+                    // @ts-ignore
+                    const cliRes = await window.electronAPI?.cliAuthGetStatus?.();
+                    if (cliRes?.success && cliRes.status) {
+                        setCliStatus(cliRes.status);
+                        // Fetch real model lists for available tools
+                        if (cliRes.status.claude?.found && !cliRes.status.claude?.expired) {
+                            loadCliModels('claude');
+                        }
+                        if (cliRes.status.codex?.found && !cliRes.status.codex?.expired) {
+                            loadCliModels('codex');
+                        }
+                    }
+                } catch (_) {}
+
+                // Check if a CLI provider is currently active
+                try {
+                    const llmCfg = await window.electronAPI?.getCurrentLlmConfig();
+                    if (llmCfg?.model === 'claude-cli') setActiveCliTool('claude');
+                    else if (llmCfg?.model === 'codex-cli') setActiveCliTool('codex');
+                } catch (_) {}
 
             } catch (e) {
                 console.error("Failed to load settings:", e);
@@ -355,6 +393,46 @@ export const AIProvidersSettings: React.FC = () => {
         window.electronAPI?.openExternal(urls[provider]);
     };
 
+
+    // --- CLI Auth Handlers ---
+
+    const loadCliModels = async (tool: 'claude' | 'codex') => {
+        setCliModelsLoading(prev => ({ ...prev, [tool]: true }));
+        try {
+            // @ts-ignore
+            const res = await window.electronAPI?.cliAuthListModels?.(tool);
+            if (res?.success && res.models?.length) {
+                setCliModels(prev => ({ ...prev, [tool]: res.models }));
+                setCliModel(prev => ({ ...prev, [tool]: prev[tool] || res.models[0] }));
+            }
+        } catch (_) {}
+        setCliModelsLoading(prev => ({ ...prev, [tool]: false }));
+    };
+
+    const handleUseCli = async (tool: 'claude' | 'codex') => {
+        setCliLoading(prev => ({ ...prev, [tool]: true }));
+        setCliError(prev => ({ ...prev, [tool]: '' }));
+        try {
+            let result: any;
+            const model = cliModel[tool];
+            // @ts-ignore
+            if (tool === 'claude') result = await window.electronAPI?.cliAuthUseClaude?.(model);
+            // @ts-ignore
+            if (tool === 'codex')  result = await window.electronAPI?.cliAuthUseCodex?.(model);
+            if (result?.success) {
+                setActiveCliTool(tool);
+                // @ts-ignore
+                const cliRes = await window.electronAPI?.cliAuthGetStatus?.();
+                if (cliRes?.success) setCliStatus(cliRes.status);
+            } else {
+                setCliError(prev => ({ ...prev, [tool]: result?.error ?? 'Unknown error' }));
+            }
+        } catch (e: any) {
+            setCliError(prev => ({ ...prev, [tool]: e.message }));
+        } finally {
+            setCliLoading(prev => ({ ...prev, [tool]: false }));
+        }
+    };
 
     // --- Custom Provider Handlers ---
 
@@ -679,6 +757,140 @@ export const AIProvidersSettings: React.FC = () => {
                         </div>
                     )}
                 </div>
+            </div>
+
+            {/* CLI Auth (Claude / Codex) */}
+            <div className="space-y-3">
+                <div>
+                    <h3 className="text-sm font-bold text-text-primary mb-1">CLI Authentication</h3>
+                    <p className="text-xs text-text-secondary">
+                        Use tokens from installed CLI tools. Run <code className="bg-bg-input px-1 py-0.5 rounded text-text-primary font-mono text-[10px] border border-border-subtle">claude auth login</code> or <code className="bg-bg-input px-1 py-0.5 rounded text-text-primary font-mono text-[10px] border border-border-subtle">codex auth login</code> once in your terminal, then use it here — no API key needed.
+                    </p>
+                </div>
+
+                {/* Claude CLI */}
+                {(() => {
+                    const st = cliStatus?.claude;
+                    const isActive = activeCliTool === 'claude';
+                    const isLoading = cliLoading['claude'] ?? false;
+                    const err = cliError['claude'];
+                    const canUse = st?.found && !st?.expired;
+                    const models = cliModels.claude;
+                    const modelsLoading = cliModelsLoading.claude;
+                    return (
+                        <div className={`bg-bg-item-surface rounded-xl p-4 border transition-colors ${isActive ? 'border-orange-500/40' : 'border-border-subtle'}`}>
+                            <div className="flex items-center justify-between">
+                                <div className="flex items-center gap-3">
+                                    <div className="w-8 h-8 rounded-lg bg-orange-500/10 border border-orange-500/20 flex items-center justify-center text-orange-500 text-xs font-bold">Cl</div>
+                                    <div>
+                                        <h4 className="text-sm font-medium text-text-primary">Claude CLI</h4>
+                                        {st?.found && !st.expired && (
+                                            <p className="text-[10px] text-green-500">Token valid {st.expiresAt ? `· expires ${new Date(st.expiresAt).toLocaleTimeString()}` : ''}</p>
+                                        )}
+                                        {st?.found && st.expired && (
+                                            <p className="text-[10px] text-amber-500">Token expired · run <code className="font-mono">claude auth login</code></p>
+                                        )}
+                                        {st && !st.found && (
+                                            <p className="text-[10px] text-text-tertiary">Not found · <span className="font-mono">claude auth login</span> required</p>
+                                        )}
+                                        {err && <p className="text-[10px] text-red-400 mt-0.5">{err}</p>}
+                                    </div>
+                                </div>
+                                <button
+                                    onClick={() => handleUseCli('claude')}
+                                    disabled={isLoading || !canUse}
+                                    className={`px-3 py-1.5 rounded-lg text-xs font-medium transition-colors flex items-center gap-1.5 ${
+                                        isActive
+                                            ? 'bg-orange-500/10 text-orange-500 border border-orange-500/30 cursor-default'
+                                            : 'bg-bg-input hover:bg-bg-elevated border border-border-subtle text-text-primary disabled:opacity-40 disabled:cursor-not-allowed'
+                                    }`}
+                                >
+                                    {isLoading && <Loader2 size={12} className="animate-spin" />}
+                                    {isActive && !isLoading && <CheckCircle size={12} />}
+                                    {isActive ? 'Active' : isLoading ? 'Switching…' : 'Use'}
+                                </button>
+                            </div>
+                            {canUse && (
+                                <div className="mt-3 pt-3 border-t border-border-subtle">
+                                    <label className="block text-[10px] font-medium text-text-tertiary uppercase tracking-wide mb-1.5">Model</label>
+                                    {modelsLoading ? (
+                                        <div className="flex items-center gap-1.5 text-[10px] text-text-tertiary"><Loader2 size={10} className="animate-spin" /> Loading models…</div>
+                                    ) : (
+                                        <select
+                                            value={cliModel.claude}
+                                            onChange={e => setCliModel(prev => ({ ...prev, claude: e.target.value }))}
+                                            className="w-full bg-bg-input border border-border-subtle rounded-lg px-2.5 py-1.5 text-xs text-text-primary focus:outline-none focus:border-orange-500/50"
+                                        >
+                                            {models.map(m => <option key={m} value={m}>{m}</option>)}
+                                        </select>
+                                    )}
+                                </div>
+                            )}
+                        </div>
+                    );
+                })()}
+
+                {/* Codex CLI */}
+                {(() => {
+                    const st = cliStatus?.codex;
+                    const isActive = activeCliTool === 'codex';
+                    const isLoading = cliLoading['codex'] ?? false;
+                    const err = cliError['codex'];
+                    const canUse = st?.found && !st?.expired;
+                    const models = cliModels.codex;
+                    const modelsLoading = cliModelsLoading.codex;
+                    return (
+                        <div className={`bg-bg-item-surface rounded-xl p-4 border transition-colors ${isActive ? 'border-blue-500/40' : 'border-border-subtle'}`}>
+                            <div className="flex items-center justify-between">
+                                <div className="flex items-center gap-3">
+                                    <div className="w-8 h-8 rounded-lg bg-blue-500/10 border border-blue-500/20 flex items-center justify-center text-blue-400 text-xs font-bold">Cx</div>
+                                    <div>
+                                        <h4 className="text-sm font-medium text-text-primary">Codex CLI</h4>
+                                        {st?.found && !st.expired && (
+                                            <p className="text-[10px] text-green-500">Token valid {st.expiresAt ? `· expires ${new Date(st.expiresAt).toLocaleTimeString()}` : ''}</p>
+                                        )}
+                                        {st?.found && st.expired && (
+                                            <p className="text-[10px] text-amber-500">Token expired · run <code className="font-mono">codex auth login</code></p>
+                                        )}
+                                        {st && !st.found && (
+                                            <p className="text-[10px] text-text-tertiary">Not found · <span className="font-mono">codex auth login</span> required</p>
+                                        )}
+                                        {err && <p className="text-[10px] text-red-400 mt-0.5">{err}</p>}
+                                    </div>
+                                </div>
+                                <button
+                                    onClick={() => handleUseCli('codex')}
+                                    disabled={isLoading || !canUse}
+                                    className={`px-3 py-1.5 rounded-lg text-xs font-medium transition-colors flex items-center gap-1.5 ${
+                                        isActive
+                                            ? 'bg-blue-500/10 text-blue-400 border border-blue-500/30 cursor-default'
+                                            : 'bg-bg-input hover:bg-bg-elevated border border-border-subtle text-text-primary disabled:opacity-40 disabled:cursor-not-allowed'
+                                    }`}
+                                >
+                                    {isLoading && <Loader2 size={12} className="animate-spin" />}
+                                    {isActive && !isLoading && <CheckCircle size={12} />}
+                                    {isActive ? 'Active' : isLoading ? 'Switching…' : 'Use'}
+                                </button>
+                            </div>
+                            {canUse && (
+                                <div className="mt-3 pt-3 border-t border-border-subtle">
+                                    <label className="block text-[10px] font-medium text-text-tertiary uppercase tracking-wide mb-1.5">Model</label>
+                                    {modelsLoading ? (
+                                        <div className="flex items-center gap-1.5 text-[10px] text-text-tertiary"><Loader2 size={10} className="animate-spin" /> Loading models…</div>
+                                    ) : (
+                                        <select
+                                            value={cliModel.codex}
+                                            onChange={e => setCliModel(prev => ({ ...prev, codex: e.target.value }))}
+                                            className="w-full bg-bg-input border border-border-subtle rounded-lg px-2.5 py-1.5 text-xs text-text-primary focus:outline-none focus:border-blue-500/50"
+                                        >
+                                            {models.map(m => <option key={m} value={m}>{m}</option>)}
+                                        </select>
+                                    )}
+                                </div>
+                            )}
+                        </div>
+                    );
+                })()}
             </div>
 
             {/* Custom Providers */}

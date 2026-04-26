@@ -1262,9 +1262,22 @@ export function initializeIpcHandlers(appState: AppState): void {
       // New ones take precedence if IDs conflict (though unlikely as UUIDs)
       const curlProviders = cm.getCurlProviders();
       const legacyProviders = cm.getCustomProviders() || [];
-      return [...curlProviders, ...legacyProviders];
+      // Exclude CLI-managed providers from the "custom" list — they're shown separately
+      const CLI_IDS = ['claude-cli', 'codex-cli'];
+      return [...curlProviders.filter((p: any) => !CLI_IDS.includes(p.id)), ...legacyProviders];
     } catch (error: any) {
       console.error("Error getting custom providers:", error);
+      return [];
+    }
+  });
+
+  safeHandle("get-cli-curl-providers", async () => {
+    try {
+      const { CredentialsManager } = require('./services/CredentialsManager');
+      const CLI_IDS = ['claude-cli', 'codex-cli'];
+      return CredentialsManager.getInstance().getCurlProviders()
+        .filter((p: any) => CLI_IDS.includes(p.id));
+    } catch {
       return [];
     }
   });
@@ -1394,6 +1407,159 @@ export function initializeIpcHandlers(appState: AppState): void {
       return { success: true };
     } catch (error: any) {
       console.error("Error switching to curl provider:", error);
+      return { success: false, error: error.message };
+    }
+  });
+
+  // ── CLI Auth Handlers ───────────────────────────────────────────────────────
+  // Read OAuth tokens that CLI tools (claude, codex) have already written to disk.
+  // No Device Flow or PKCE needed — the user just runs `claude auth login` once.
+
+  /** Returns which CLI tools are installed and whether their tokens are still valid */
+  safeHandle("cli-auth:get-status", async () => {
+    try {
+      const { getCliAuthStatus } = require('./services/CliCredentialReader');
+      return { success: true, status: getCliAuthStatus() };
+    } catch (error: any) {
+      console.error("cli-auth:get-status error:", error);
+      return { success: false, error: error.message };
+    }
+  });
+
+  /** Fetch available models from Claude or Codex API using the stored CLI token */
+  safeHandle("cli-auth:list-models", async (_, tool: 'claude' | 'codex') => {
+    const CLAUDE_FALLBACK = [
+      'claude-opus-4-7',
+      'claude-sonnet-4-6',
+      'claude-haiku-4-5',
+    ];
+    const CODEX_FALLBACK = [
+      'gpt-5.5',
+      'gpt-5.4',
+      'gpt-5.4-mini',
+      'gpt-5.4-nano',
+      'gpt-4o',
+      'gpt-4o-mini',
+      'o3',
+      'o3-mini',
+      'o1',
+      'o1-mini',
+    ];
+
+    try {
+      const axios = require('axios');
+      const { readClaudeCredential, readCodexCredential } = require('./services/CliCredentialReader');
+
+      if (tool === 'claude') {
+        const cred = readClaudeCredential();
+        if (!cred) return { success: true, models: CLAUDE_FALLBACK };
+        try {
+          const res = await axios.get('https://api.anthropic.com/v1/models', {
+            headers: {
+              'Authorization': `Bearer ${cred.accessToken}`,
+              'anthropic-version': '2023-06-01',
+            },
+            timeout: 8000,
+          });
+          const models: string[] = (res.data?.data ?? [])
+            .map((m: any) => m.id as string)
+            .filter(Boolean);
+          return { success: true, models: models.length ? models : CLAUDE_FALLBACK };
+        } catch {
+          return { success: true, models: CLAUDE_FALLBACK };
+        }
+      }
+
+      if (tool === 'codex') {
+        const cred = readCodexCredential();
+        if (!cred) return { success: true, models: CODEX_FALLBACK };
+        try {
+          const res = await axios.get('https://api.openai.com/v1/models', {
+            headers: { 'Authorization': `Bearer ${cred.accessToken}` },
+            timeout: 8000,
+          });
+          const models: string[] = (res.data?.data ?? [])
+            .map((m: any) => m.id as string)
+            .filter((id: string) => /^gpt-|^o[0-9]|^chatgpt/.test(id))
+            .sort()
+            .reverse();
+          return { success: true, models: models.length ? models : CODEX_FALLBACK };
+        } catch {
+          return { success: true, models: CODEX_FALLBACK };
+        }
+      }
+
+      return { success: false, error: 'Unknown tool' };
+    } catch (error: any) {
+      const fallback = tool === 'claude' ? CLAUDE_FALLBACK : CODEX_FALLBACK;
+      return { success: true, models: fallback };
+    }
+  });
+
+  /**
+   * Read the Claude CLI token and switch LLMHelper to use it via the Anthropic API.
+   * Requires the user to have run `claude auth login` first.
+   */
+  safeHandle("cli-auth:use-claude", async (_, model?: string) => {
+    try {
+      const { readClaudeCredential, buildClaudeCurlProvider } = require('./services/CliCredentialReader');
+      const cred = readClaudeCredential();
+      if (!cred) {
+        return { success: false, error: 'Claude CLI credentials not found. Run `claude auth login` first.' };
+      }
+      if (Date.now() >= cred.expiresAt - 60_000) {
+        return { success: false, error: 'Claude CLI token is expired. Run `claude auth login` to refresh.' };
+      }
+      const curlProvider = buildClaudeCurlProvider(cred, model);
+      const llmHelper = appState.processingHelper.getLLMHelper();
+      llmHelper.switchToCurl(curlProvider);
+      // Persist provider + make it the default so it survives restarts
+      const { CredentialsManager } = require('./services/CredentialsManager');
+      const cm = CredentialsManager.getInstance();
+      cm.saveCurlProvider(curlProvider);
+      cm.setDefaultModel(curlProvider.id);
+      appState.getIntelligenceManager().initializeLLMs();
+      // Notify all windows so NativelyInterface updates its model display
+      BrowserWindow.getAllWindows().forEach(win => {
+        if (!win.isDestroyed()) win.webContents.send('model-changed', curlProvider.id);
+      });
+      return { success: true, provider: { id: curlProvider.id, name: curlProvider.name } };
+    } catch (error: any) {
+      console.error("cli-auth:use-claude error:", error);
+      return { success: false, error: error.message };
+    }
+  });
+
+  /**
+   * Read the Codex CLI token and switch LLMHelper to use it via the OpenAI API.
+   * Requires the user to have run `codex auth login` first.
+   */
+  safeHandle("cli-auth:use-codex", async (_, model?: string) => {
+    try {
+      const { readCodexCredential, buildCodexCurlProvider } = require('./services/CliCredentialReader');
+      const cred = readCodexCredential();
+      if (!cred) {
+        return { success: false, error: 'Codex CLI credentials not found. Run `codex auth login` first.' };
+      }
+      if (Date.now() >= cred.expiresAt - 60_000) {
+        return { success: false, error: 'Codex CLI token is expired. Run `codex auth login` to refresh.' };
+      }
+      const curlProvider = buildCodexCurlProvider(cred, model);
+      const llmHelper = appState.processingHelper.getLLMHelper();
+      llmHelper.switchToCurl(curlProvider);
+      // Persist provider + make it the default so it survives restarts
+      const { CredentialsManager } = require('./services/CredentialsManager');
+      const cm = CredentialsManager.getInstance();
+      cm.saveCurlProvider(curlProvider);
+      cm.setDefaultModel(curlProvider.id);
+      appState.getIntelligenceManager().initializeLLMs();
+      // Notify all windows so NativelyInterface updates its model display
+      BrowserWindow.getAllWindows().forEach(win => {
+        if (!win.isDestroyed()) win.webContents.send('model-changed', curlProvider.id);
+      });
+      return { success: true, provider: { id: curlProvider.id, name: curlProvider.name } };
+    } catch (error: any) {
+      console.error("cli-auth:use-codex error:", error);
       return { success: false, error: error.message };
     }
   });

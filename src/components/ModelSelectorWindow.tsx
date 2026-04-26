@@ -43,6 +43,10 @@ const ModelSelectorWindow = () => {
                 // 2. Custom Providers
                 const customProviders = await window.electronAPI?.getCustomProviders?.() || [];
 
+                // 2b. CLI Auth Providers (claude-cli, codex-cli) — persisted when user activates in Settings
+                // @ts-ignore
+                const cliProviders: Array<{ id: string; name: string }> = await window.electronAPI?.getCliCurlProviders?.() || [];
+
                 // 3. Ollama
                 let ollamaModels: string[] = [];
                 try {
@@ -92,6 +96,11 @@ const ModelSelectorWindow = () => {
                 // Custom Providers
                 customProviders.forEach((p: any) => {
                     models.push({ id: p.id, name: p.name, type: 'custom' });
+                });
+
+                // CLI Auth Providers (shown as 'custom' type so they appear in the Custom tab)
+                cliProviders.forEach((p) => {
+                    models.push({ id: p.id, name: p.name, type: 'custom', provider: 'cli' });
                 });
 
                 // Ollama

@@ -47,7 +47,7 @@ interface ElectronAPI {
   quitApp: () => Promise<void>
 
   // LLM Model Management
-  getCurrentLlmConfig: () => Promise<{ provider: "ollama" | "gemini"; model: string; isOllama: boolean }>
+  getCurrentLlmConfig: () => Promise<{ provider: "ollama" | "gemini" | "custom"; model: string; isOllama: boolean }>
   getAvailableOllamaModels: () => Promise<string[]>
   switchToOllama: (model?: string, url?: string) => Promise<{ success: boolean; error?: string }>
   switchToGemini: (apiKey?: string, modelId?: string) => Promise<{ success: boolean; error?: string }>
@@ -164,6 +164,13 @@ interface ElectronAPI {
   saveCustomProvider: (provider: any) => Promise<{ success: boolean; id?: string; error?: string }>
   getCustomProviders: () => Promise<any[]>
   deleteCustomProvider: (id: string) => Promise<{ success: boolean; error?: string }>
+  getCliCurlProviders: () => Promise<Array<{ id: string; name: string }>>
+
+  // CLI Auth (Claude / Codex — reads tokens already written by CLI tools)
+  cliAuthGetStatus: () => Promise<{ success: boolean; status?: { claude: { found: boolean; expired: boolean; expiresAt?: number }; codex: { found: boolean; expired: boolean; expiresAt?: number } }; error?: string }>
+  cliAuthUseClaude: (model?: string) => Promise<{ success: boolean; provider?: { id: string; name: string }; error?: string }>
+  cliAuthUseCodex:  (model?: string) => Promise<{ success: boolean; provider?: { id: string; name: string }; error?: string }>
+  cliAuthListModels: (tool: 'claude' | 'codex') => Promise<{ success: boolean; models?: string[]; error?: string }>
 
   // Follow-up Email
   generateFollowupEmail: (input: any) => Promise<string>
@@ -890,6 +897,13 @@ contextBridge.exposeInMainWorld("electronAPI", {
   saveCustomProvider: (provider: any) => ipcRenderer.invoke('save-custom-provider', provider),
   getCustomProviders: () => ipcRenderer.invoke('get-custom-providers'),
   deleteCustomProvider: (id: string) => ipcRenderer.invoke('delete-custom-provider', id),
+  getCliCurlProviders: () => ipcRenderer.invoke('get-cli-curl-providers'),
+
+  // CLI Auth
+  cliAuthGetStatus: () => ipcRenderer.invoke('cli-auth:get-status'),
+  cliAuthUseClaude: (model?: string) => ipcRenderer.invoke('cli-auth:use-claude', model),
+  cliAuthUseCodex:  (model?: string) => ipcRenderer.invoke('cli-auth:use-codex', model),
+  cliAuthListModels: (tool: 'claude' | 'codex') => ipcRenderer.invoke('cli-auth:list-models', tool),
 
   // Follow-up Email
   generateFollowupEmail: (input: any) => ipcRenderer.invoke('generate-followup-email', input),
