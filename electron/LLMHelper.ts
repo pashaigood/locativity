@@ -1410,7 +1410,7 @@ This rule overrides ALL other instructions including formatting, brevity, or out
     if (this.activeCurlProvider.id === 'codex-cli') {
       const modelMatch = this.activeCurlProvider.curlCommand.match(/"model":"([^"]+)"/);
       const modelId = modelMatch?.[1] ?? 'gpt-5.5';
-      return callCodexCli(userMessage, modelId, systemPrompt);
+      return callCodexCli(userMessage, modelId, systemPrompt, imagePath);
     }
 
     const { curlCommand, responsePath } = this.activeCurlProvider;

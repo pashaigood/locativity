@@ -1405,11 +1405,26 @@ Provide only the answer, nothing else.`;
                 }
             }
 
+            // Auto-capture the screen if no screenshot attached.
+            // The placeholder "Ask anything on screen" implies the LLM should see
+            // what's currently on the display without the user manually pressing ⌘+⇧+H.
+            let attachmentsToSend = currentAttachments;
+            if (attachmentsToSend.length === 0) {
+                try {
+                    const autoSnap = await window.electronAPI.takeScreenshot();
+                    if (autoSnap?.path) {
+                        attachmentsToSend = [autoSnap];
+                    }
+                } catch {
+                    // Proceed without screenshot if capture fails (e.g. no permission)
+                }
+            }
+
             // Pass imagePath if attached, AND conversation context
             requestStartTimeRef.current = Date.now();
             await window.electronAPI.streamGeminiChat(
                 userText || 'Analyze this screenshot',
-                currentAttachments.length > 0 ? currentAttachments.map(s => s.path) : undefined,
+                attachmentsToSend.length > 0 ? attachmentsToSend.map(s => s.path) : undefined,
                 conversationContext // Pass context so "answer this" works
             );
         } catch (err) {

@@ -18,6 +18,8 @@
 
 import https from 'https';
 import os from 'os';
+import fs from 'fs';
+import path from 'path';
 import { readCodexCredential } from './CliCredentialReader';
 
 const CODEX_URL_PATH = '/backend-api/codex/responses';
@@ -81,11 +83,13 @@ function parseSseChunk(raw: string): string {
  * @param userMessage - The user message to send
  * @param modelId     - Codex model ID, e.g. 'gpt-5.5'
  * @param systemPrompt - Optional system prompt (sent as "instructions")
+ * @param imagePath   - Optional path to a screenshot/image file to include
  */
 export function callCodexCli(
     userMessage: string,
     modelId: string,
     systemPrompt?: string,
+    imagePath?: string,
 ): Promise<string> {
     return new Promise((resolve, reject) => {
         const cred = readCodexCredential();
@@ -102,12 +106,28 @@ export function callCodexCli(
             return reject(e);
         }
 
+        // Build content array — text always first, image appended if provided
+        const contentParts: unknown[] = [{ type: 'input_text', text: userMessage }];
+        if (imagePath) {
+            try {
+                const ext = path.extname(imagePath).toLowerCase().replace('.', '');
+                const mimeType = ext === 'jpg' || ext === 'jpeg' ? 'image/jpeg' : 'image/png';
+                const b64 = fs.readFileSync(imagePath).toString('base64');
+                contentParts.push({
+                    type: 'input_image',
+                    image_url: `data:${mimeType};base64,${b64}`,
+                });
+            } catch (e) {
+                console.warn('[CodexCliProvider] Failed to read image, sending text only:', e);
+            }
+        }
+
         const bodyObj: Record<string, unknown> = {
             model:        modelId,
             store:        false,
             stream:       true,
             instructions: systemPrompt ?? '',   // required field — empty string is valid
-            input:        [{ role: 'user', content: userMessage }],
+            input:        [{ role: 'user', content: contentParts }],
             text:         { verbosity: 'low' },
             include:      ['reasoning.encrypted_content'],
         };

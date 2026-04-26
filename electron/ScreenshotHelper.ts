@@ -526,24 +526,28 @@ export class ScreenshotHelper {
     let image = selectedSource.thumbnail;
 
     if (area) {
-      // Crop rect: area is in absolute screen coordinates. The returned thumbnail
-      // is in native device pixels (Electron scales it up internally), so we
-      // must apply scaleFactor to map from logical screen coords to pixel coords.
-      const cropX = Math.round((area.x - displayBounds.x) * scaleFactor);
-      const cropY = Math.round((area.y - displayBounds.y) * scaleFactor);
+      // Crop rect: area is in absolute LOGICAL screen coordinates.
+      // thumbnailSize was requested in logical pixel dimensions, so the returned image
+      // is approximately 1 pixel per logical pixel — NOT scaleFactor pixels per logical pixel.
+      // We derive the actual pixel-per-logical-pixel ratio from the real image dimensions
+      // to be robust regardless of what Electron actually returns.
+      const imgWidth = image.getSize().width;
+      const imgHeight = image.getSize().height;
+      const scaleX = imgWidth / displayBounds.width;
+      const scaleY = imgHeight / displayBounds.height;
+
+      const cropX = Math.round((area.x - displayBounds.x) * scaleX);
+      const cropY = Math.round((area.y - displayBounds.y) * scaleY);
 
       const croppedArea = {
         x: Math.max(0, cropX),
         y: Math.max(0, cropY),
-        width: Math.round(area.width * scaleFactor),
-        height: Math.round(area.height * scaleFactor)
+        width: Math.round(area.width * scaleX),
+        height: Math.round(area.height * scaleY)
       };
       
+      console.log(`[ScreenshotHelper] Image size: ${imgWidth}x${imgHeight}, scale: ${scaleX.toFixed(3)}x${scaleY.toFixed(3)}`);
       console.log(`[ScreenshotHelper] Cropping relative to display: ${JSON.stringify(croppedArea)}`);
-      
-      // Ensure crop area is within image bounds
-      const imgWidth = image.getSize().width;
-      const imgHeight = image.getSize().height;
       
       if (croppedArea.x + croppedArea.width > imgWidth) {
         croppedArea.width = imgWidth - croppedArea.x;
