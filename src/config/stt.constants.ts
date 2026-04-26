@@ -3,7 +3,7 @@
  * Configuration for STT providers (Google gRPC, REST, WebSocket)
  */
 
-export type SttProviderId = 'google' | 'groq' | 'openai' | 'deepgram' | 'elevenlabs' | 'azure' | 'ibmwatson' | 'natively';
+export type SttProviderId = 'google' | 'groq' | 'openai' | 'deepgram' | 'elevenlabs' | 'azure' | 'ibmwatson' | 'natively' | 'local';
 
 export interface SttProviderConfig {
     id: SttProviderId;
@@ -120,6 +120,20 @@ export const STT_PROVIDERS: Record<SttProviderId, SttProviderConfig> = {
         endpoint: '', 
         model: '',
         uploadType: 'websocket',
+        authHeader: () => ({}),
+        responseContentPath: '',
+    },
+    local: {
+        id: 'local',
+        name: 'Local Whisper (Offline)',
+        description: 'Offline transcription — no API key needed, model downloads once (~150-460MB)',
+        endpoint: '',
+        model: 'Xenova/whisper-base',
+        availableModels: [
+            { id: 'Xenova/whisper-tiny', label: 'Whisper Tiny (~150MB, fastest)' },
+            { id: 'Xenova/whisper-base', label: 'Whisper Base (~290MB)' },
+            { id: 'Xenova/whisper-small', label: 'Whisper Small (~460MB, most accurate)' },
+        ],
         authHeader: () => ({}),
         responseContentPath: '',
     },

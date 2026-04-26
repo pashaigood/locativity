@@ -852,8 +852,10 @@ const SettingsOverlay: React.FC<SettingsOverlayProps> = ({ isOpen, onClose, init
     const [useExperimentalSck, setUseExperimentalSck] = useState(false);
 
     // STT Provider settings
-    const [sttProvider, setSttProvider] = useState<'none' | 'google' | 'groq' | 'openai' | 'deepgram' | 'elevenlabs' | 'azure' | 'ibmwatson' | 'soniox' | 'natively'>('none');
+    const [sttProvider, setSttProvider] = useState<'none' | 'google' | 'groq' | 'openai' | 'deepgram' | 'elevenlabs' | 'azure' | 'ibmwatson' | 'soniox' | 'natively' | 'local'>('none');
     const [groqSttModel, setGroqSttModel] = useState('whisper-large-v3-turbo');
+    const [localWhisperModel, setLocalWhisperModel] = useState('Xenova/whisper-base');
+    const [localWhisperStatus, setLocalWhisperStatus] = useState<'unknown' | 'checking' | 'not_downloaded' | 'downloading' | 'ready' | 'error'>('unknown');
     const [sttGroqKey, setSttGroqKey] = useState('');
     const [sttOpenaiKey, setSttOpenaiKey] = useState('');
     const [sttDeepgramKey, setSttDeepgramKey] = useState('');
@@ -900,6 +902,12 @@ const SettingsOverlay: React.FC<SettingsOverlayProps> = ({ isOpen, onClose, init
                 if (creds) {
                     setSttProvider(creds.sttProvider || 'none');
                     if (creds.groqSttModel) setGroqSttModel(creds.groqSttModel);
+                    if (creds.localWhisperModel) setLocalWhisperModel(creds.localWhisperModel);
+                    if (creds.sttProvider === 'local') {
+                        window.electronAPI?.checkLocalWhisperStatus?.().then((s: any) => {
+                            setLocalWhisperStatus(s?.downloaded ? 'ready' : 'not_downloaded');
+                        }).catch(() => setLocalWhisperStatus('unknown'));
+                    }
                     setGoogleServiceAccountPath(creds.googleServiceAccountPath);
                     setHasStoredSttGroqKey(creds.hasSttGroqKey);
                     setHasStoredSttOpenaiKey(creds.hasSttOpenaiKey);
@@ -939,6 +947,7 @@ const SettingsOverlay: React.FC<SettingsOverlayProps> = ({ isOpen, onClose, init
                     if (!creds) return;
                     setSttProvider(creds.sttProvider || 'none');
                     if (creds.groqSttModel) setGroqSttModel(creds.groqSttModel);
+                    if (creds.localWhisperModel) setLocalWhisperModel(creds.localWhisperModel);
                     setHasNativelyKey(creds.hasNativelyKey || false);
                     setHasStoredSttGroqKey(creds.hasSttGroqKey);
                     setHasStoredSttOpenaiKey(creds.hasSttOpenaiKey);
@@ -953,11 +962,20 @@ const SettingsOverlay: React.FC<SettingsOverlayProps> = ({ isOpen, onClose, init
         return () => unsubscribe();
     }, []); // mount-once: isOpen is checked inside the callback
 
-    const handleSttProviderChange = async (provider: 'none' | 'google' | 'groq' | 'openai' | 'deepgram' | 'elevenlabs' | 'azure' | 'ibmwatson' | 'soniox' | 'natively') => {
+    const handleSttProviderChange = async (provider: 'none' | 'google' | 'groq' | 'openai' | 'deepgram' | 'elevenlabs' | 'azure' | 'ibmwatson' | 'soniox' | 'natively' | 'local') => {
         setSttProvider(provider);
         setIsSttDropdownOpen(false);
         setSttTestStatus('idle');
         setSttTestError('');
+        if (provider === 'local') {
+            setLocalWhisperStatus('checking');
+            try {
+                const s = await window.electronAPI?.checkLocalWhisperStatus?.();
+                setLocalWhisperStatus(s?.downloaded ? 'ready' : 'not_downloaded');
+            } catch {
+                setLocalWhisperStatus('unknown');
+            }
+        }
         try {
             // @ts-ignore
             await window.electronAPI?.setSttProvider?.(provider);
@@ -1092,7 +1110,7 @@ const SettingsOverlay: React.FC<SettingsOverlayProps> = ({ isOpen, onClose, init
     };
 
     const handleTestSttConnection = async () => {
-        if (sttProvider === 'none' || sttProvider === 'google' || sttProvider === 'natively') return;
+        if (sttProvider === 'none' || sttProvider === 'google' || sttProvider === 'natively' || sttProvider === 'local') return;
         const keyMap: Record<string, string> = {
             groq: sttGroqKey, openai: sttOpenaiKey, deepgram: sttDeepgramKey,
             elevenlabs: sttElevenLabsKey, azure: sttAzureKey, ibmwatson: sttIbmKey,
@@ -2956,6 +2974,7 @@ const SettingsOverlay: React.FC<SettingsOverlayProps> = ({ isOpen, onClose, init
                                                             { id: 'azure', label: 'Azure Speech', badge: hasStoredAzureKey ? 'Saved' : null, desc: 'Microsoft Cognitive Services STT', color: 'cyan', icon: <Mic size={14} /> },
                                                             { id: 'ibmwatson', label: 'IBM Watson', badge: hasStoredIbmWatsonKey ? 'Saved' : null, desc: 'IBM Watson cloud STT service', color: 'indigo', icon: <Mic size={14} /> },
                                                             { id: 'soniox', label: 'Soniox', badge: hasStoredSonioxKey ? 'Saved' : null, recommended: true, desc: '60+ languages, multilingual, domain context', color: 'cyan', icon: <Mic size={14} /> },
+                                                            { id: 'local', label: 'Local Whisper', badge: null, desc: 'Offline — no API key needed', color: 'slate', icon: <Mic size={14} /> },
                                                         ]}
                                                     />
                                                 </div>
@@ -2995,6 +3014,100 @@ const SettingsOverlay: React.FC<SettingsOverlayProps> = ({ isOpen, onClose, init
                                                 </div>
                                             )}
 
+                                            {/* Local Whisper Model Selector */}
+                                            {sttProvider === 'local' && (
+                                                <div className="bg-bg-card rounded-xl border border-border-subtle p-4 space-y-3">
+                                                    <label className="text-xs font-medium text-text-secondary block">Whisper Model</label>
+                                                    <p className="text-[11px] text-text-tertiary">Downloaded once to local storage. Smaller = faster, larger = more accurate.</p>
+                                                    <div className="grid grid-cols-1 gap-2">
+                                                        {[
+                                                            { id: 'Xenova/whisper-tiny', label: 'Whisper Tiny', desc: '~150 MB — fastest' },
+                                                            { id: 'Xenova/whisper-base', label: 'Whisper Base', desc: '~290 MB — balanced' },
+                                                            { id: 'Xenova/whisper-small', label: 'Whisper Small', desc: '~460 MB — most accurate' },
+                                                        ].map((m) => (
+                                                            <button
+                                                                key={m.id}
+                                                                onClick={async () => {
+                                                                    setLocalWhisperModel(m.id);
+                                                                    setLocalWhisperStatus('unknown');
+                                                                    try {
+                                                                        await window.electronAPI?.setLocalWhisperModel?.(m.id);
+                                                                        // Re-check status for newly selected model
+                                                                        setLocalWhisperStatus('checking');
+                                                                        const s = await window.electronAPI?.checkLocalWhisperStatus?.();
+                                                                        setLocalWhisperStatus(s?.downloaded ? 'ready' : 'not_downloaded');
+                                                                    } catch (e) {
+                                                                        console.error('Failed to set local Whisper model:', e);
+                                                                    }
+                                                                }}
+                                                                className={`rounded-lg px-3 py-2.5 text-left transition-all duration-200 ease-in-out active:scale-[0.98] ${localWhisperModel === m.id
+                                                                    ? 'bg-blue-600 text-white shadow-md'
+                                                                    : 'bg-bg-input hover:bg-bg-elevated text-text-primary'
+                                                                    }`}
+                                                            >
+                                                                <span className="text-sm font-medium block">{m.label}</span>
+                                                                <span className={`text-[11px] transition-colors ${localWhisperModel === m.id ? 'text-white/70' : 'text-text-tertiary'}`}>{m.desc}</span>
+                                                            </button>
+                                                        ))}
+                                                    </div>
+
+                                                    {/* Status + Download/Test row */}
+                                                    <div className="flex items-center gap-3 pt-1">
+                                                        <button
+                                                            disabled={localWhisperStatus === 'checking' || localWhisperStatus === 'downloading'}
+                                                            onClick={async () => {
+                                                                if (localWhisperStatus === 'ready') {
+                                                                    // Already downloaded — just re-verify
+                                                                    setLocalWhisperStatus('checking');
+                                                                    const s = await window.electronAPI?.checkLocalWhisperStatus?.();
+                                                                    setLocalWhisperStatus(s?.downloaded ? 'ready' : 'not_downloaded');
+                                                                    return;
+                                                                }
+                                                                if (localWhisperStatus === 'unknown' || localWhisperStatus === 'not_downloaded' || localWhisperStatus === 'error') {
+                                                                    // Check first, then download if needed
+                                                                    setLocalWhisperStatus('checking');
+                                                                    const s = await window.electronAPI?.checkLocalWhisperStatus?.();
+                                                                    if (s?.downloaded) {
+                                                                        setLocalWhisperStatus('ready');
+                                                                        return;
+                                                                    }
+                                                                    setLocalWhisperStatus('downloading');
+                                                                    const result = await window.electronAPI?.preloadLocalWhisperModel?.();
+                                                                    setLocalWhisperStatus(result?.success ? 'ready' : 'error');
+                                                                }
+                                                            }}
+                                                            className="text-xs bg-bg-input hover:bg-bg-elevated text-text-primary px-3 py-1.5 rounded-md transition-colors flex items-center gap-2 disabled:opacity-50"
+                                                        >
+                                                            {localWhisperStatus === 'checking' ? (
+                                                                <><RefreshCw size={12} className="animate-spin" /> Checking...</>
+                                                            ) : localWhisperStatus === 'downloading' ? (
+                                                                <><RefreshCw size={12} className="animate-spin" /> Downloading...</>
+                                                            ) : localWhisperStatus === 'ready' ? (
+                                                                <><Check size={12} className="text-green-500" /> Verify Model</>
+                                                            ) : (
+                                                                <>Download Model</>
+                                                            )}
+                                                        </button>
+
+                                                        {/* Status badge */}
+                                                        {localWhisperStatus === 'ready' && (
+                                                            <span className="text-[11px] text-green-500 font-medium flex items-center gap-1">
+                                                                <Check size={11} /> Ready — works offline
+                                                            </span>
+                                                        )}
+                                                        {localWhisperStatus === 'not_downloaded' && (
+                                                            <span className="text-[11px] text-amber-500 font-medium">Not downloaded yet</span>
+                                                        )}
+                                                        {localWhisperStatus === 'downloading' && (
+                                                            <span className="text-[11px] text-text-tertiary">First run only — ~290 MB...</span>
+                                                        )}
+                                                        {localWhisperStatus === 'error' && (
+                                                            <span className="text-[11px] text-red-500 font-medium">Download failed — check internet</span>
+                                                        )}
+                                                    </div>
+                                                </div>
+                                            )}
+
                                             {/* Google Cloud Service Account */}
                                             {sttProvider === 'google' && (
                                                 <div className="bg-bg-card rounded-xl border border-border-subtle p-4">
@@ -3025,7 +3138,7 @@ const SettingsOverlay: React.FC<SettingsOverlayProps> = ({ isOpen, onClose, init
                                             )}
 
                                             {/* API Key Input (non-Google providers) */}
-                                            {sttProvider !== 'google' && (
+                                            {sttProvider !== 'google' && sttProvider !== 'local' && (
                                                 <div className="bg-bg-card rounded-xl border border-border-subtle p-4 space-y-3">
                                                     <label className="text-xs font-medium text-text-secondary block">
                                                         {sttProvider === 'groq' ? 'Groq' : sttProvider === 'openai' ? 'OpenAI STT' : sttProvider === 'elevenlabs' ? 'ElevenLabs' : sttProvider === 'azure' ? 'Azure' : sttProvider === 'ibmwatson' ? 'IBM Watson' : sttProvider === 'soniox' ? 'Soniox' : 'Deepgram'} API Key

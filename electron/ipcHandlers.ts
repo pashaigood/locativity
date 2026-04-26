@@ -1591,6 +1591,7 @@ export function initializeIpcHandlers(appState: AppState): void {
         hasIbmWatsonKey: hasKey(creds.ibmWatsonApiKey),
         ibmWatsonRegion: creds.ibmWatsonRegion || 'us-south',
         hasSonioxKey: hasKey(creds.sonioxApiKey),
+        localWhisperModel: creds.localWhisperModel || 'Xenova/whisper-base',
         // STT key values — returned so the settings UI can pre-populate input fields.
         // AI model keys (Gemini/Groq/OpenAI/Claude) remain boolean-only; STT keys are
         // surfaced here because users need to see which key is active when switching providers.
@@ -1739,6 +1740,56 @@ export function initializeIpcHandlers(appState: AppState): void {
       return { success: true };
     } catch (error: any) {
       console.error("Error setting Groq STT model:", error);
+      return { success: false, error: error.message };
+    }
+  });
+
+  safeHandle("set-local-whisper-model", async (_, model: string) => {
+    try {
+      const { CredentialsManager } = require('./services/CredentialsManager');
+      CredentialsManager.getInstance().setLocalWhisperModel(model);
+      await appState.reconfigureSttProvider();
+      return { success: true };
+    } catch (error: any) {
+      console.error("Error setting local Whisper model:", error);
+      return { success: false, error: error.message };
+    }
+  });
+
+  safeHandle("check-local-whisper-status", async () => {
+    try {
+      const { CredentialsManager } = require('./services/CredentialsManager');
+      const { app } = require('electron');
+      const pathMod = require('path');
+      const fs = require('fs');
+      const model: string = CredentialsManager.getInstance().getLocalWhisperModel();
+      const cacheDir = pathMod.join(
+        app.isPackaged ? process.resourcesPath : pathMod.join(__dirname, '../../../resources'),
+        'models'
+      );
+      const modelDir = pathMod.join(cacheDir, ...model.split('/'));
+      let downloaded = false;
+      if (fs.existsSync(modelDir)) {
+        // Consider downloaded if the onnx sub-dir exists and has at least one file
+        const onnxDir = pathMod.join(modelDir, 'onnx');
+        downloaded = fs.existsSync(onnxDir) && fs.readdirSync(onnxDir).length > 0;
+      }
+      return { downloaded, model };
+    } catch (error: any) {
+      return { downloaded: false, model: '', error: error.message };
+    }
+  });
+
+  safeHandle("preload-local-whisper-model", async () => {
+    try {
+      const { LocalWhisperSTT } = require('./audio/LocalWhisperSTT');
+      const { CredentialsManager } = require('./services/CredentialsManager');
+      const model = CredentialsManager.getInstance().getLocalWhisperModel();
+      const stt = new LocalWhisperSTT(model);
+      await stt.preload();
+      return { success: true };
+    } catch (error: any) {
+      console.error("[ipcHandlers] preload-local-whisper-model failed:", error);
       return { success: false, error: error.message };
     }
   });
