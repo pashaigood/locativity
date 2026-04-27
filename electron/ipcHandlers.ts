@@ -1592,6 +1592,7 @@ export function initializeIpcHandlers(appState: AppState): void {
         ibmWatsonRegion: creds.ibmWatsonRegion || 'us-south',
         hasSonioxKey: hasKey(creds.sonioxApiKey),
         localWhisperModel: creds.localWhisperModel || 'Xenova/whisper-base',
+        localWhisperBackend: creds.localWhisperBackend || 'wasm',
         // STT key values — returned so the settings UI can pre-populate input fields.
         // AI model keys (Gemini/Groq/OpenAI/Claude) remain boolean-only; STT keys are
         // surfaced here because users need to see which key is active when switching providers.
@@ -1756,37 +1757,68 @@ export function initializeIpcHandlers(appState: AppState): void {
     }
   });
 
+  safeHandle("set-local-whisper-backend", async (_, backend: 'wasm' | 'cpp') => {
+    try {
+      const { CredentialsManager } = require('./services/CredentialsManager');
+      CredentialsManager.getInstance().setLocalWhisperBackend(backend);
+      await appState.reconfigureSttProvider();
+      BrowserWindow.getAllWindows().forEach(win => {
+        if (!win.isDestroyed()) win.webContents.send('credentials-changed');
+      });
+      return { success: true };
+    } catch (error: any) {
+      console.error("Error setting local Whisper backend:", error);
+      return { success: false, error: error.message };
+    }
+  });
+
   safeHandle("check-local-whisper-status", async () => {
     try {
       const { CredentialsManager } = require('./services/CredentialsManager');
       const { app } = require('electron');
       const pathMod = require('path');
       const fs = require('fs');
-      const model: string = CredentialsManager.getInstance().getLocalWhisperModel();
+      const cm = CredentialsManager.getInstance();
+      const model: string = cm.getLocalWhisperModel();
+      const backend: string = cm.getLocalWhisperBackend();
       const cacheDir = pathMod.join(
         app.isPackaged ? process.resourcesPath : pathMod.join(__dirname, '../../../resources'),
         'models'
       );
-      const modelDir = pathMod.join(cacheDir, ...model.split('/'));
       let downloaded = false;
-      if (fs.existsSync(modelDir)) {
-        // Consider downloaded if the onnx sub-dir exists and has at least one file
-        const onnxDir = pathMod.join(modelDir, 'onnx');
-        downloaded = fs.existsSync(onnxDir) && fs.readdirSync(onnxDir).length > 0;
+      if (backend === 'cpp') {
+        // whisper.cpp uses ggml-{model}.bin in models/whisper-cpp/
+        const binPath = pathMod.join(cacheDir, 'whisper-cpp', `ggml-${model}.bin`);
+        downloaded = fs.existsSync(binPath);
+      } else {
+        // @xenova/transformers uses models/{org}/{name}/onnx/
+        const modelDir = pathMod.join(cacheDir, ...model.split('/'));
+        if (fs.existsSync(modelDir)) {
+          const onnxDir = pathMod.join(modelDir, 'onnx');
+          downloaded = fs.existsSync(onnxDir) && fs.readdirSync(onnxDir).length > 0;
+        }
       }
-      return { downloaded, model };
+      return { downloaded, model, backend };
     } catch (error: any) {
-      return { downloaded: false, model: '', error: error.message };
+      return { downloaded: false, model: '', backend: 'wasm', error: error.message };
     }
   });
 
   safeHandle("preload-local-whisper-model", async () => {
     try {
-      const { LocalWhisperSTT } = require('./audio/LocalWhisperSTT');
       const { CredentialsManager } = require('./services/CredentialsManager');
-      const model = CredentialsManager.getInstance().getLocalWhisperModel();
-      const stt = new LocalWhisperSTT(model);
-      await stt.preload();
+      const cm = CredentialsManager.getInstance();
+      const model = cm.getLocalWhisperModel();
+      const backend = cm.getLocalWhisperBackend();
+      if (backend === 'cpp') {
+        const { WhisperCppSTT } = require('./audio/WhisperCppSTT');
+        const stt = new WhisperCppSTT(model);
+        await stt.preload();
+      } else {
+        const { LocalWhisperSTT } = require('./audio/LocalWhisperSTT');
+        const stt = new LocalWhisperSTT(model);
+        await stt.preload();
+      }
       return { success: true };
     } catch (error: any) {
       console.error("[ipcHandlers] preload-local-whisper-model failed:", error);

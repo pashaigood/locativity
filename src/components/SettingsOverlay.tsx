@@ -855,6 +855,7 @@ const SettingsOverlay: React.FC<SettingsOverlayProps> = ({ isOpen, onClose, init
     const [sttProvider, setSttProvider] = useState<'none' | 'google' | 'groq' | 'openai' | 'deepgram' | 'elevenlabs' | 'azure' | 'ibmwatson' | 'soniox' | 'natively' | 'local'>('none');
     const [groqSttModel, setGroqSttModel] = useState('whisper-large-v3-turbo');
     const [localWhisperModel, setLocalWhisperModel] = useState('Xenova/whisper-base');
+    const [localWhisperBackend, setLocalWhisperBackend] = useState<'wasm' | 'cpp'>('wasm');
     const [localWhisperStatus, setLocalWhisperStatus] = useState<'unknown' | 'checking' | 'not_downloaded' | 'downloading' | 'ready' | 'error'>('unknown');
     const [sttGroqKey, setSttGroqKey] = useState('');
     const [sttOpenaiKey, setSttOpenaiKey] = useState('');
@@ -903,6 +904,7 @@ const SettingsOverlay: React.FC<SettingsOverlayProps> = ({ isOpen, onClose, init
                     setSttProvider(creds.sttProvider || 'none');
                     if (creds.groqSttModel) setGroqSttModel(creds.groqSttModel);
                     if (creds.localWhisperModel) setLocalWhisperModel(creds.localWhisperModel);
+                    if (creds.localWhisperBackend) setLocalWhisperBackend(creds.localWhisperBackend);
                     if (creds.sttProvider === 'local') {
                         window.electronAPI?.checkLocalWhisperStatus?.().then((s: any) => {
                             setLocalWhisperStatus(s?.downloaded ? 'ready' : 'not_downloaded');
@@ -948,6 +950,7 @@ const SettingsOverlay: React.FC<SettingsOverlayProps> = ({ isOpen, onClose, init
                     setSttProvider(creds.sttProvider || 'none');
                     if (creds.groqSttModel) setGroqSttModel(creds.groqSttModel);
                     if (creds.localWhisperModel) setLocalWhisperModel(creds.localWhisperModel);
+                    if (creds.localWhisperBackend) setLocalWhisperBackend(creds.localWhisperBackend);
                     setHasNativelyKey(creds.hasNativelyKey || false);
                     setHasStoredSttGroqKey(creds.hasSttGroqKey);
                     setHasStoredSttOpenaiKey(creds.hasSttOpenaiKey);
@@ -3017,14 +3020,56 @@ const SettingsOverlay: React.FC<SettingsOverlayProps> = ({ isOpen, onClose, init
                                             {/* Local Whisper Model Selector */}
                                             {sttProvider === 'local' && (
                                                 <div className="bg-bg-card rounded-xl border border-border-subtle p-4 space-y-3">
+                                                    {/* Backend toggle */}
+                                                    <div>
+                                                        <label className="text-xs font-medium text-text-secondary block mb-2">Backend</label>
+                                                        <div className="flex gap-2">
+                                                            {([
+                                                                { id: 'wasm' as const, label: 'WASM (CPU)', desc: 'Works everywhere' },
+                                                                { id: 'cpp' as const, label: 'whisper.cpp (Metal GPU)', desc: 'Apple Silicon — faster' },
+                                                            ]).map((b) => (
+                                                                <button
+                                                                    key={b.id}
+                                                                    onClick={async () => {
+                                                                        setLocalWhisperBackend(b.id);
+                                                                        setLocalWhisperStatus('unknown');
+                                                                        // Reset model to a sane default for each backend
+                                                                        const defaultModel = b.id === 'cpp' ? 'base' : 'Xenova/whisper-base';
+                                                                        setLocalWhisperModel(defaultModel);
+                                                                        try {
+                                                                            await window.electronAPI?.setLocalWhisperBackend?.(b.id);
+                                                                            await window.electronAPI?.setLocalWhisperModel?.(defaultModel);
+                                                                            setLocalWhisperStatus('checking');
+                                                                            const s = await window.electronAPI?.checkLocalWhisperStatus?.();
+                                                                            setLocalWhisperStatus(s?.downloaded ? 'ready' : 'not_downloaded');
+                                                                        } catch (e) {
+                                                                            console.error('Failed to set backend:', e);
+                                                                        }
+                                                                    }}
+                                                                    className={`flex-1 rounded-lg px-3 py-2 text-left transition-all duration-200 active:scale-[0.98] ${localWhisperBackend === b.id
+                                                                        ? 'bg-blue-600 text-white shadow-md'
+                                                                        : 'bg-bg-input hover:bg-bg-elevated text-text-primary'
+                                                                    }`}
+                                                                >
+                                                                    <span className="text-xs font-medium block">{b.label}</span>
+                                                                    <span className={`text-[10px] ${localWhisperBackend === b.id ? 'text-white/70' : 'text-text-tertiary'}`}>{b.desc}</span>
+                                                                </button>
+                                                            ))}
+                                                        </div>
+                                                    </div>
+
                                                     <label className="text-xs font-medium text-text-secondary block">Whisper Model</label>
                                                     <p className="text-[11px] text-text-tertiary">Downloaded once to local storage. Smaller = faster, larger = more accurate.</p>
                                                     <div className="grid grid-cols-1 gap-2">
-                                                        {[
+                                                        {(localWhisperBackend === 'cpp' ? [
+                                                            { id: 'tiny', label: 'Whisper Tiny', desc: '~75 MB — fastest' },
+                                                            { id: 'base', label: 'Whisper Base', desc: '~142 MB — balanced' },
+                                                            { id: 'small', label: 'Whisper Small', desc: '~466 MB — most accurate' },
+                                                        ] : [
                                                             { id: 'Xenova/whisper-tiny', label: 'Whisper Tiny', desc: '~150 MB — fastest' },
                                                             { id: 'Xenova/whisper-base', label: 'Whisper Base', desc: '~290 MB — balanced' },
                                                             { id: 'Xenova/whisper-small', label: 'Whisper Small', desc: '~460 MB — most accurate' },
-                                                        ].map((m) => (
+                                                        ]).map((m) => (
                                                             <button
                                                                 key={m.id}
                                                                 onClick={async () => {

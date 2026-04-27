@@ -37,6 +37,7 @@ export interface StoredCredentials {
     groqSttApiKey?: string;
     groqSttModel?: string;
     localWhisperModel?: string;
+    localWhisperBackend?: 'wasm' | 'cpp';
     openAiSttApiKey?: string;
     deepgramApiKey?: string;
     elevenLabsApiKey?: string;
@@ -262,6 +263,16 @@ export class CredentialsManager {
         this.credentials.localWhisperModel = model;
         this.saveCredentials();
         console.log(`[CredentialsManager] Local Whisper model set to: ${model}`);
+    }
+
+    public getLocalWhisperBackend(): 'wasm' | 'cpp' {
+        return this.credentials.localWhisperBackend || 'wasm';
+    }
+
+    public setLocalWhisperBackend(backend: 'wasm' | 'cpp'): void {
+        this.credentials.localWhisperBackend = backend;
+        this.saveCredentials();
+        console.log(`[CredentialsManager] Local Whisper backend set to: ${backend}`);
     }
 
     public setElevenLabsApiKey(key: string): void {

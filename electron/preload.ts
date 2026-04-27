@@ -83,7 +83,8 @@ interface ElectronAPI {
   setIbmWatsonApiKey: (apiKey: string) => Promise<{ success: boolean; error?: string }>
   setGroqSttModel: (model: string) => Promise<{ success: boolean; error?: string }>
   setLocalWhisperModel: (model: string) => Promise<{ success: boolean; error?: string }>
-  checkLocalWhisperStatus: () => Promise<{ downloaded: boolean; model: string; error?: string }>
+  setLocalWhisperBackend: (backend: 'wasm' | 'cpp') => Promise<{ success: boolean; error?: string }>
+  checkLocalWhisperStatus: () => Promise<{ downloaded: boolean; model: string; backend?: string; error?: string }>
   preloadLocalWhisperModel: () => Promise<{ success: boolean; error?: string }>
   setSonioxApiKey: (apiKey: string) => Promise<{ success: boolean; error?: string }>
   setIbmWatsonRegion: (region: string) => Promise<{ success: boolean; error?: string }>
@@ -594,6 +595,7 @@ contextBridge.exposeInMainWorld("electronAPI", {
   setIbmWatsonApiKey: (apiKey: string) => ipcRenderer.invoke("set-ibmwatson-api-key", apiKey),
   setGroqSttModel: (model: string) => ipcRenderer.invoke("set-groq-stt-model", model),
   setLocalWhisperModel: (model: string) => ipcRenderer.invoke("set-local-whisper-model", model),
+  setLocalWhisperBackend: (backend: 'wasm' | 'cpp') => ipcRenderer.invoke("set-local-whisper-backend", backend),
   checkLocalWhisperStatus: () => ipcRenderer.invoke("check-local-whisper-status"),
   preloadLocalWhisperModel: () => ipcRenderer.invoke("preload-local-whisper-model"),
   setSonioxApiKey: (apiKey: string) => ipcRenderer.invoke("set-soniox-api-key", apiKey),

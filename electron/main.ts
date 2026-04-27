@@ -165,13 +165,14 @@ import { ElevenLabsStreamingSTT } from "./audio/ElevenLabsStreamingSTT"
 import { OpenAIStreamingSTT } from "./audio/OpenAIStreamingSTT"
 import { NativelyProSTT } from "./audio/NativelyProSTT"
 import { LocalWhisperSTT } from "./audio/LocalWhisperSTT"
+import { WhisperCppSTT } from "./audio/WhisperCppSTT"
 import { ThemeManager } from "./ThemeManager"
 import { RAGManager } from "./rag/RAGManager"
 import { DatabaseManager } from "./db/DatabaseManager"
 import { warmupIntentClassifier } from "./llm"
 
 /** Unified type for all STT providers with optional extended capabilities */
-type STTProvider = (GoogleSTT | RestSTT | DeepgramStreamingSTT | SonioxStreamingSTT | ElevenLabsStreamingSTT | OpenAIStreamingSTT | NativelyProSTT | LocalWhisperSTT) & {
+type STTProvider = (GoogleSTT | RestSTT | DeepgramStreamingSTT | SonioxStreamingSTT | ElevenLabsStreamingSTT | OpenAIStreamingSTT | NativelyProSTT | LocalWhisperSTT | WhisperCppSTT) & {
   finalize?: () => void;
   setAudioChannelCount?: (count: number) => void;
   notifySpeechEnded?: () => void;
@@ -891,9 +892,15 @@ export class AppState {
         stt = new GoogleSTT(speaker);
       }
     } else if (sttProvider === 'local') {
+      const backend = CredentialsManager.getInstance().getLocalWhisperBackend();
       const modelId = CredentialsManager.getInstance().getLocalWhisperModel() as any;
-      console.log(`[Main] Using LocalWhisperSTT (${modelId}) for ${speaker}`);
-      stt = new LocalWhisperSTT(modelId);
+      if (backend === 'cpp') {
+        console.log(`[Main] Using WhisperCppSTT/Metal (${modelId}) for ${speaker}`);
+        stt = new WhisperCppSTT(modelId);
+      } else {
+        console.log(`[Main] Using LocalWhisperSTT/WASM (${modelId}) for ${speaker}`);
+        stt = new LocalWhisperSTT(modelId);
+      }
     } else if (sttProvider === 'groq' || sttProvider === 'azure' || sttProvider === 'ibmwatson') {
       let apiKey: string | undefined;
       let region: string | undefined;
