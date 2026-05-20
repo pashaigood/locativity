@@ -43,6 +43,7 @@ import rehypeKatex from 'rehype-katex';
 import 'katex/dist/katex.min.css';
 import { analytics, detectProviderType } from '../lib/analytics/analytics.service';
 import { useShortcuts } from '../hooks/useShortcuts';
+import type { ShortcutConfig } from '../hooks/useShortcuts';
 import { useResolvedTheme } from '../hooks/useResolvedTheme';
 import { getOverlayAppearance, OVERLAY_OPACITY_DEFAULT } from '../lib/overlayAppearance';
 
@@ -182,6 +183,47 @@ const NativelyInterface: React.FC<NativelyInterfaceProps> = ({ onEndMeeting, ove
     const quickActionClass = 'overlay-chip-surface overlay-text-interactive';
     const inputClass = `${isLightTheme ? 'focus:ring-black/10' : 'focus:ring-white/10'} overlay-input-surface overlay-input-text`;
     const controlSurfaceClass = 'overlay-control-surface overlay-text-interactive';
+    const normalizeShortcutKey = (key: string) => {
+        if (key.toLowerCase() === 'shift') return '⇧';
+        return key;
+    };
+    const formatShortcut = (action: keyof ShortcutConfig) => {
+        const keys = shortcuts[action];
+        return keys && keys.length > 0 ? keys.map(normalizeShortcutKey).join(' ') : '';
+    };
+    const shortcutTitle = (label: string, action: keyof ShortcutConfig) => {
+        const shortcut = formatShortcut(action);
+        return shortcut ? `${label} (${shortcut})` : label;
+    };
+    const renderShortcutHint = (action: keyof ShortcutConfig, className = '') => {
+        const shortcut = formatShortcut(action);
+        if (!shortcut) return null;
+
+        return (
+            <kbd
+                className={`rounded-md border border-current/10 bg-current/[0.06] px-1.5 py-0.5 text-[10px] leading-none opacity-65 ${className}`}
+            >
+                {shortcut}
+            </kbd>
+        );
+    };
+    const renderShortcutSequence = (action: keyof ShortcutConfig, className = '') => {
+        const keys = shortcuts[action];
+        if (!keys || keys.length === 0) return null;
+
+        return (
+            <span className={`flex items-center gap-1 ${className}`}>
+                {keys.map((key, i) => (
+                    <React.Fragment key={`${key}-${i}`}>
+                        {i > 0 && <span className="text-[10px] opacity-55">+</span>}
+                        <kbd className="rounded-md border border-current/10 bg-current/[0.06] px-1.5 py-0.5 text-[10px] leading-none opacity-70">
+                            {normalizeShortcutKey(key)}
+                        </kbd>
+                    </React.Fragment>
+                ))}
+            </span>
+        );
+    };
 
     useEffect(() => {
         // Load the persisted default model (not the runtime model)
@@ -2057,6 +2099,7 @@ Provide only the answer, nothing else.`;
                             onQuit={() => onEndMeeting ? onEndMeeting() : window.electronAPI.quitApp()}
                             appearance={appearance}
                             onLogoClick={() => window.electronAPI?.setWindowMode?.('launcher')}
+                            toggleShortcutLabel={formatShortcut('toggleVisibility')}
                         />
                         <div
                             className={`relative w-[600px] max-w-full backdrop-blur-2xl border rounded-[24px] overflow-hidden flex flex-col draggable-area overlay-shell-surface ${overlayPanelClass}`}
@@ -2236,24 +2279,46 @@ Provide only the answer, nothing else.`;
                             )}
 
                             {/* Quick Actions - Minimal & Clean */}
-                            <div className={`flex flex-nowrap justify-center items-center gap-1.5 px-4 pb-3 overflow-x-hidden ${rollingTranscript && showTranscript ? 'pt-1' : 'pt-3'}`}>
-                                <button onClick={handleWhatToSay} className={`flex items-center gap-1.5 px-3 py-1.5 rounded-full text-[11px] font-medium border transition-all active:scale-95 duration-200 interaction-base interaction-press whitespace-nowrap shrink-0 ${quickActionClass}`} style={appearance.chipStyle}>
-                                    <Pencil className="w-3 h-3 opacity-70" /> What to answer?
+                            <div className={`flex flex-wrap justify-center items-center gap-1.5 px-4 pb-3 ${rollingTranscript && showTranscript ? 'pt-1' : 'pt-3'}`}>
+                                <button
+                                    onClick={handleWhatToSay}
+                                    title={shortcutTitle('What to answer?', 'whatToAnswer')}
+                                    className={`flex items-center gap-1.5 px-3 py-1.5 rounded-full text-[11px] font-medium border transition-all active:scale-95 duration-200 interaction-base interaction-press whitespace-nowrap shrink-0 ${quickActionClass}`}
+                                    style={appearance.chipStyle}
+                                >
+                                    <Pencil className="w-3 h-3 opacity-70" /> What to answer? {renderShortcutHint('whatToAnswer')}
                                 </button>
-                                <button onClick={handleClarify} className={`flex items-center gap-1.5 px-3 py-1.5 rounded-full text-[11px] font-medium border transition-all active:scale-95 duration-200 interaction-base interaction-press whitespace-nowrap shrink-0 ${quickActionClass}`} style={appearance.chipStyle}>
-                                    <MessageSquare className="w-3 h-3 opacity-70" /> Clarify
+                                <button
+                                    onClick={handleClarify}
+                                    title={shortcutTitle('Clarify', 'clarify')}
+                                    className={`flex items-center gap-1.5 px-3 py-1.5 rounded-full text-[11px] font-medium border transition-all active:scale-95 duration-200 interaction-base interaction-press whitespace-nowrap shrink-0 ${quickActionClass}`}
+                                    style={appearance.chipStyle}
+                                >
+                                    <MessageSquare className="w-3 h-3 opacity-70" /> Clarify {renderShortcutHint('clarify')}
                                 </button>
-                                <button onClick={actionButtonMode === 'brainstorm' ? handleBrainstorm : handleRecap} className={`flex items-center gap-1.5 px-3 py-1.5 rounded-full text-[11px] font-medium border transition-all active:scale-95 duration-200 interaction-base interaction-press whitespace-nowrap shrink-0 ${quickActionClass}`} style={appearance.chipStyle}>
+                                <button
+                                    onClick={actionButtonMode === 'brainstorm' ? handleBrainstorm : handleRecap}
+                                    title={shortcutTitle(actionButtonMode === 'brainstorm' ? 'Brainstorm' : 'Recap', 'dynamicAction4')}
+                                    className={`flex items-center gap-1.5 px-3 py-1.5 rounded-full text-[11px] font-medium border transition-all active:scale-95 duration-200 interaction-base interaction-press whitespace-nowrap shrink-0 ${quickActionClass}`}
+                                    style={appearance.chipStyle}
+                                >
                                     {actionButtonMode === 'brainstorm'
                                         ? <><Lightbulb className="w-3 h-3 opacity-70" /> Brainstorm</>
                                         : <><RefreshCw className="w-3 h-3 opacity-70" /> Recap</>
                                     }
+                                    {renderShortcutHint('dynamicAction4')}
                                 </button>
-                                <button onClick={handleFollowUpQuestions} className={`flex items-center gap-1.5 px-3 py-1.5 rounded-full text-[11px] font-medium border transition-all active:scale-95 duration-200 interaction-base interaction-press whitespace-nowrap shrink-0 ${quickActionClass}`} style={appearance.chipStyle}>
-                                    <HelpCircle className="w-3 h-3 opacity-70" /> Follow Up Question
+                                <button
+                                    onClick={handleFollowUpQuestions}
+                                    title={shortcutTitle('Follow up question', 'followUp')}
+                                    className={`flex items-center gap-1.5 px-3 py-1.5 rounded-full text-[11px] font-medium border transition-all active:scale-95 duration-200 interaction-base interaction-press whitespace-nowrap shrink-0 ${quickActionClass}`}
+                                    style={appearance.chipStyle}
+                                >
+                                    <HelpCircle className="w-3 h-3 opacity-70" /> Follow Up Question {renderShortcutHint('followUp')}
                                 </button>
                                 <button
                                     onClick={handleAnswerNow}
+                                    title={shortcutTitle(isManualRecording ? 'Stop answer recording' : 'Answer', 'answer')}
                                     className={`flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-full text-[11px] font-medium transition-all active:scale-95 duration-200 interaction-base interaction-press min-w-[74px] whitespace-nowrap shrink-0 ${isManualRecording
                                         ? 'bg-red-500/10 text-red-400 ring-1 ring-red-500/20'
                                         : 'overlay-chip-surface overlay-text-interactive hover:text-emerald-500 hover:bg-emerald-500/10'
@@ -2268,6 +2333,7 @@ Provide only the answer, nothing else.`;
                                     ) : (
                                         <><Zap className="w-3 h-3 opacity-70" /> Answer</>
                                     )}
+                                    {renderShortcutHint('answer')}
                                 </button>
                             </div>
 
@@ -2283,7 +2349,7 @@ Provide only the answer, nothing else.`;
                                             <button
                                                 onClick={() => setAttachedContext([])}
                                                 className="p-1 rounded-full transition-colors overlay-icon-surface overlay-icon-surface-hover overlay-text-interactive"
-                                                title="Remove all"
+                                                title="Remove all screenshots"
                                                 style={appearance.iconStyle}
                                             >
                                                 <X className="w-3.5 h-3.5" />
@@ -2362,6 +2428,7 @@ Provide only the answer, nothing else.`;
 
                                                 window.electronAPI.toggleModelSelector({ x, y });
                                             }}
+                                            title="Select model"
                                             className={`
                                                 flex items-center gap-2 px-3 py-1.5
                                                 border rounded-lg transition-colors
@@ -2413,6 +2480,7 @@ Provide only the answer, nothing else.`;
 
                                                     window.electronAPI.toggleSettingsWindow({ x, y });
                                                 }}
+                                                title="Open settings"
                                                 className={`
                                             w-7 h-7 flex items-center justify-center rounded-lg
                                             interaction-base interaction-press
@@ -2437,8 +2505,9 @@ Provide only the answer, nothing else.`;
                                                     setIsMousePassthrough(newState);
                                                     window.electronAPI?.setOverlayMousePassthrough?.(newState);
                                                 }}
+                                                title={shortcutTitle(isMousePassthrough ? 'Disable mouse passthrough' : 'Enable mouse passthrough', 'toggleMousePassthrough')}
                                                 className={`
-                                                    w-7 h-7 flex items-center justify-center rounded-lg
+                                                    h-7 min-w-[106px] px-2 flex items-center justify-center gap-1.5 rounded-lg
                                                     interaction-base interaction-press
                                                     ${isMousePassthrough
                                                         ? 'overlay-icon-surface overlay-icon-surface-hover text-sky-400 opacity-100'
@@ -2448,6 +2517,12 @@ Provide only the answer, nothing else.`;
                                                 style={appearance.iconStyle}
                                             >
                                                 <PointerOff className="w-3.5 h-3.5" />
+                                                {renderShortcutSequence(
+                                                    'toggleMousePassthrough',
+                                                    isMousePassthrough
+                                                        ? 'text-sky-300 opacity-100'
+                                                        : 'opacity-70'
+                                                )}
                                             </button>
                                         </div>
 
@@ -2456,7 +2531,8 @@ Provide only the answer, nothing else.`;
                                     <button
                                         onClick={handleManualSubmit}
                                         disabled={!inputValue.trim()}
-                                    className={`
+                                        title="Send message (Enter)"
+                                        className={`
                                     w-7 h-7 rounded-full flex items-center justify-center
                                     interaction-base interaction-press
                                     ${inputValue.trim()
@@ -2464,7 +2540,7 @@ Provide only the answer, nothing else.`;
                                                 : 'overlay-icon-surface overlay-text-muted cursor-not-allowed'
                                             }
                                 `}
-                                    style={inputValue.trim() ? undefined : appearance.iconStyle}
+                                        style={inputValue.trim() ? undefined : appearance.iconStyle}
                                     >
                                         <ArrowRight className="w-3.5 h-3.5" />
                                     </button>

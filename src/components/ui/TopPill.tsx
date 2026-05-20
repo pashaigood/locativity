@@ -8,6 +8,7 @@ interface TopPillProps {
     onQuit: () => void;
     appearance: OverlayAppearance;
     onLogoClick?: () => void;
+    toggleShortcutLabel?: string;
 }
 
 export default function TopPill({
@@ -16,7 +17,10 @@ export default function TopPill({
     onQuit,
     appearance,
     onLogoClick,
+    toggleShortcutLabel,
 }: TopPillProps) {
+    const toggleLabel = expanded ? "Hide overlay" : "Show overlay";
+
     return (
         <div className="flex justify-center mt-2 select-none z-50">
             <div
@@ -34,6 +38,7 @@ export default function TopPill({
                 {/* LOGO BUTTON */}
                 <button
                     onClick={onLogoClick}
+                    title="Return to launcher"
                     className={`
             w-8 h-8
             rounded-full
@@ -57,6 +62,7 @@ export default function TopPill({
                 {/* CENTER SEGMENT */}
                 <button
                     onClick={onToggle}
+                    title={toggleShortcutLabel ? `${toggleLabel} (${toggleShortcutLabel})` : toggleLabel}
                     className={`
             flex items-center gap-2
             group
@@ -80,11 +86,17 @@ export default function TopPill({
                         )}
                     </span>
                     <span className="tracking-wide opacity-80 group-hover:opacity-100">{expanded ? "Hide" : "Show"}</span>
+                    {toggleShortcutLabel && (
+                        <kbd className="rounded-md border border-current/10 bg-current/[0.06] px-1.5 py-0.5 text-[10px] leading-none opacity-70">
+                            {toggleShortcutLabel}
+                        </kbd>
+                    )}
                 </button>
 
                 {/* STOP / QUIT BUTTON */}
                 <button
                     onClick={onQuit}
+                    title="End meeting"
                     className={`
             w-8 h-8
             rounded-full
