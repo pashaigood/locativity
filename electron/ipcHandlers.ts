@@ -1119,20 +1119,13 @@ export function initializeIpcHandlers(appState: AppState): void {
     }
   });
 
-  // Record the user's post-trial choice in analytics and clean up local state.
   safeHandle("trial:convert", async (_, choice: string) => {
     try {
       const { CredentialsManager } = require('./services/CredentialsManager');
-      const token = CredentialsManager.getInstance().getTrialToken();
-      if (!token) return { ok: true };  // no token to report
-
-      await fetch('https://api.natively.software/v1/trial/convert', {
-        method:  'POST',
-        headers: { 'Content-Type': 'application/json', 'x-trial-token': token },
-        body:    JSON.stringify({ choice }),
-        signal:  AbortSignal.timeout(5_000),
-      }).catch(() => {});  // fire-and-forget — don't block local cleanup on network failure
-
+      const cm = CredentialsManager.getInstance();
+      if (choice === 'byok') {
+        cm.clearTrialToken();
+      }
       return { ok: true };
     } catch {
       return { ok: true };
@@ -1145,33 +1138,22 @@ export function initializeIpcHandlers(appState: AppState): void {
       const { CredentialsManager } = require('./services/CredentialsManager');
       const cm = CredentialsManager.getInstance();
 
-      // 1. Fire-and-forget analytics (non-blocking)
-      const token = cm.getTrialToken();
-      if (token) {
-        fetch('https://api.natively.software/v1/trial/convert', {
-          method:  'POST',
-          headers: { 'Content-Type': 'application/json', 'x-trial-token': token },
-          body:    JSON.stringify({ choice: 'byok' }),
-          signal:  AbortSignal.timeout(4_000),
-        }).catch(() => {});
-      }
-
-      // 2. Clear trial token
+      // 1. Clear trial token
       cm.clearTrialToken();
 
-      // 3. Clear the trial sentinel key + revert model / STT to open defaults
+      // 2. Clear the trial sentinel key + revert model / STT to open defaults
       cm.setNativelyApiKey('');
       const llmHelper = appState.processingHelper?.getLLMHelper?.();
       if (llmHelper) llmHelper.setNativelyKey(null);
       await appState.reconfigureSttProvider();
 
-      // 4. Deactivate Pro license (removes license.enc)
+      // 3. Deactivate Pro license (removes license.enc)
       try {
         const { LicenseManager } = require('../premium/electron/services/LicenseManager');
         await LicenseManager.getInstance().deactivate();
       } catch { /* LicenseManager not available in this build */ }
 
-      // 5. Disable knowledge mode + wipe orchestrator in-memory caches for resume/JD
+      // 4. Disable knowledge mode + wipe orchestrator in-memory caches for resume/JD
       try {
         const orchestrator = appState.getKnowledgeOrchestrator();
         if (orchestrator) {
