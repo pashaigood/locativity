@@ -103,6 +103,8 @@ const NativelyInterface: React.FC<NativelyInterfaceProps> = ({ onEndMeeting, ove
     const textInputRef = useRef<HTMLInputElement>(null); // Ref for input focus
     const isStealthRef = useRef<boolean>(false); // Tracks if the next expansion should be stealthy
     const messagesEndRef = useRef<HTMLDivElement>(null);
+    const messageRefs = useRef<Record<string, HTMLDivElement | null>>({});
+    const lastFocusedAssistantRef = useRef<{ id: string | null; wasStreaming: boolean }>({ id: null, wasStreaming: false });
     const contentRef = useRef<HTMLDivElement>(null);
     const scrollContainerRef = useRef<HTMLDivElement>(null);
     // Captures data from onCaptureAndProcess before the React state flush so
@@ -115,6 +117,46 @@ const NativelyInterface: React.FC<NativelyInterfaceProps> = ({ onEndMeeting, ove
 
     // Latent Context State (Screenshots attached but not sent)
     const [attachedContext, setAttachedContext] = useState<Array<{ path: string, preview: string }>>([]);
+
+    const focusAssistantMessage = (messageId: string, behavior: ScrollBehavior = 'smooth') => {
+        const container = scrollContainerRef.current;
+        const element = messageRefs.current[messageId];
+        if (!container || !element) return;
+
+        const containerHeight = container.clientHeight;
+        const elementTop = element.offsetTop;
+        const elementHeight = element.offsetHeight;
+        const padding = 16;
+
+        const targetTop = elementHeight <= containerHeight
+            ? elementTop + elementHeight - containerHeight + padding
+            : elementTop - padding;
+
+        container.scrollTo({
+            top: Math.max(0, targetTop),
+            behavior,
+        });
+    };
+
+    useEffect(() => {
+        const lastMessage = messages[messages.length - 1];
+        if (!lastMessage || lastMessage.role !== 'system') return;
+
+        const previous = lastFocusedAssistantRef.current;
+        const isNewAssistantBubble = previous.id !== lastMessage.id;
+        const justFinishedStreaming = previous.id === lastMessage.id && previous.wasStreaming && !lastMessage.isStreaming;
+
+        lastFocusedAssistantRef.current = {
+            id: lastMessage.id,
+            wasStreaming: Boolean(lastMessage.isStreaming),
+        };
+
+        if (!isNewAssistantBubble && !justFinishedStreaming) return;
+
+        requestAnimationFrame(() => {
+            focusAssistantMessage(lastMessage.id, isNewAssistantBubble ? 'smooth' : 'auto');
+        });
+    }, [messages]);
 
     // Settings State with Persistence
     const [isUndetectable, setIsUndetectable] = useState(false);
@@ -2319,6 +2361,9 @@ Provide only the answer, nothing else.`;
                                     {messages.map((msg) => (
                                         <div
                                             key={msg.id}
+                                            ref={(node) => {
+                                                messageRefs.current[msg.id] = node;
+                                            }}
                                             className={`flex ${
                                                 msg.role === 'user'
                                                     ? 'justify-end'
