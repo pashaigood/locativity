@@ -166,13 +166,14 @@ import { OpenAIStreamingSTT } from "./audio/OpenAIStreamingSTT"
 import { NativelyProSTT } from "./audio/NativelyProSTT"
 import { LocalWhisperSTT } from "./audio/LocalWhisperSTT"
 import { WhisperCppSTT } from "./audio/WhisperCppSTT"
+import { WisperStreamingSTT } from "./audio/WisperStreamingSTT"
 import { ThemeManager } from "./ThemeManager"
 import { RAGManager } from "./rag/RAGManager"
 import { DatabaseManager } from "./db/DatabaseManager"
 import { warmupIntentClassifier } from "./llm"
 
 /** Unified type for all STT providers with optional extended capabilities */
-type STTProvider = (GoogleSTT | RestSTT | DeepgramStreamingSTT | SonioxStreamingSTT | ElevenLabsStreamingSTT | OpenAIStreamingSTT | NativelyProSTT | LocalWhisperSTT | WhisperCppSTT) & {
+type STTProvider = (GoogleSTT | RestSTT | DeepgramStreamingSTT | SonioxStreamingSTT | ElevenLabsStreamingSTT | OpenAIStreamingSTT | NativelyProSTT | LocalWhisperSTT | WhisperCppSTT | WisperStreamingSTT) & {
   finalize?: () => void;
   setAudioChannelCount?: (count: number) => void;
   notifySpeechEnded?: () => void;
@@ -182,12 +183,14 @@ type ScreenshotWindowMode = 'launcher' | 'overlay';
 
 /** Payload for stt-status IPC events broadcast from main to renderer */
 interface SttStatusPayload {
-  state: 'connected' | 'reconnecting' | 'failed';
+  state: 'connected' | 'reconnecting' | 'failed' | 'paused';
   provider: string;
   error?: string;
   channel: 'user' | 'interviewer';
   reconnectAttempts?: number;
 }
+
+type SttChannelState = Omit<SttStatusPayload, 'channel'>;
 type ScreenshotCaptureKind = 'full' | 'selective';
 
 interface ScreenshotCaptureSession {
@@ -827,6 +830,14 @@ export class AppState {
   private _audioTestStarting = false;               // P2-12: in-flight guard against concurrent calls
   private googleSTT: STTProvider | null = null; // Interviewer
   private googleSTT_User: STTProvider | null = null; // User
+  private sttChannelStates: Record<'interviewer' | 'user', SttChannelState> = {
+    interviewer: { state: 'reconnecting', provider: 'none' },
+    user: { state: 'reconnecting', provider: 'none' },
+  };
+  private audioChannelEnabled: Record<'interviewer' | 'user', boolean> = {
+    interviewer: true,
+    user: true,
+  };
 
   private createSTTProvider(speaker: 'interviewer' | 'user'): STTProvider | null {
     const { CredentialsManager } = require('./services/CredentialsManager');
@@ -901,6 +912,14 @@ export class AppState {
         console.log(`[Main] Using LocalWhisperSTT/WASM (${modelId}) for ${speaker}`);
         stt = new LocalWhisperSTT(modelId);
       }
+    } else if (sttProvider === 'wisper') {
+      const cm = CredentialsManager.getInstance();
+      console.log(`[Main] Using WisperStreamingSTT for ${speaker}`);
+      stt = new WisperStreamingSTT({
+        baseUrl: cm.getWisperServerUrl(),
+        beamSize: cm.getWisperBeamSize(),
+        silenceThreshold: cm.getWisperSilenceThreshold(),
+      });
     } else if (sttProvider === 'groq' || sttProvider === 'azure' || sttProvider === 'ibmwatson') {
       let apiKey: string | undefined;
       let region: string | undefined;
@@ -1004,12 +1023,7 @@ export class AppState {
       if (isAuthError) {
         _consecutiveErrors = 0;
         _lastState = 'failed';
-        this.broadcast('stt-status', {
-          state: 'failed',
-          provider: sttProvider,
-          error: errorMessage,
-          channel: speaker,
-        } as SttStatusPayload);
+        this.broadcastSttChannelState(speaker, 'failed', errorMessage);
         return;
       }
 
@@ -1019,24 +1033,16 @@ export class AppState {
 
       if (_consecutiveErrors >= maxErrors || isQuotaError) {
         _lastState = 'failed';
-        this.broadcast('stt-status', {
-          state: 'failed',
-          provider: sttProvider,
-          error: isQuotaError
+        this.broadcastSttChannelState(
+          speaker,
+          'failed',
+          isQuotaError
             ? errorMessage
-            : `STT provider failed (${_consecutiveErrors} consecutive errors): ${errorMessage}`,
-          channel: speaker,
-          reconnectAttempts: _consecutiveErrors,
-        } as SttStatusPayload);
+            : `STT provider failed (${_consecutiveErrors} consecutive errors): ${errorMessage}`
+        );
       } else {
         _lastState = 'reconnecting';
-        this.broadcast('stt-status', {
-          state: 'reconnecting',
-          provider: sttProvider,
-          error: errorMessage,
-          channel: speaker,
-          reconnectAttempts: _consecutiveErrors,
-        } as SttStatusPayload);
+        this.broadcastSttChannelState(speaker, 'reconnecting', errorMessage);
       }
     });
 
@@ -1047,11 +1053,7 @@ export class AppState {
         _consecutiveErrors = 0; // Success — reset counter
         if (_lastState !== 'connected') {
           _lastState = 'connected';
-          this.broadcast('stt-status', {
-            state: 'connected',
-            provider: sttProvider,
-            channel: speaker,
-          } as SttStatusPayload);
+          this.broadcastSttChannelState(speaker, 'connected');
         }
       }
     });
@@ -1059,7 +1061,7 @@ export class AppState {
     // Auto language detection: NativelyProSTT emits 'languageDetected' when the
     // backend resolves the language from the first audio batch. Notify the renderer
     // so the settings UI can show what was detected.
-    if (stt instanceof NativelyProSTT) {
+    if (stt instanceof NativelyProSTT || stt instanceof WisperStreamingSTT) {
       stt.on('languageDetected', (bcp47: string) => {
         console.log(`[Main] STT language auto-detected (${speaker}): ${bcp47}`);
         const helper = this.getWindowHelper();
@@ -1086,6 +1088,7 @@ export class AppState {
           if (_sysChunkCount <= 3 || _sysChunkCount % 500 === 0) {
             console.log(`[Main] SystemAudio->STT: chunk #${_sysChunkCount}, ${chunk.length}B, googleSTT=${this.googleSTT ? 'active' : 'NULL'}`);
           }
+          if (!this.audioChannelEnabled.interviewer) return;
           this.googleSTT?.write(chunk);
         });
         this.systemAudioCapture.on('sample_rate_changed', (rate: number) => {
@@ -1094,6 +1097,7 @@ export class AppState {
           this.googleSTT?.setSampleRate(rate);
         });
         this.systemAudioCapture.on('speech_ended', () => {
+          if (!this.audioChannelEnabled.interviewer) return;
           this.googleSTT?.notifySpeechEnded?.();
         });
         // PR #173: Wire audio recovery handler — handles both logging and auto-restart.
@@ -1105,6 +1109,7 @@ export class AppState {
       if (!this.microphoneCapture) {
         this.microphoneCapture = new MicrophoneCapture();
         this.microphoneCapture.on('data', (chunk: Buffer) => {
+          if (!this.audioChannelEnabled.user) return;
           this.googleSTT_User?.write(chunk);
         });
         this.microphoneCapture.on('sample_rate_changed', (rate: number) => {
@@ -1113,6 +1118,7 @@ export class AppState {
           this.googleSTT_User?.setSampleRate(rate);
         });
         this.microphoneCapture.on('speech_ended', () => {
+          if (!this.audioChannelEnabled.user) return;
           this.googleSTT_User?.notifySpeechEnded?.();
         });
         this.microphoneCapture.on('error', (err: Error) => {
@@ -1157,6 +1163,61 @@ export class AppState {
     }
   }
 
+  private broadcastSttChannelState(
+    channel: 'interviewer' | 'user',
+    state: 'connected' | 'reconnecting' | 'failed' | 'paused',
+    error?: string
+  ): void {
+    const { CredentialsManager } = require('./services/CredentialsManager');
+    const payload = {
+      state,
+      provider: CredentialsManager.getInstance().getSttProvider(),
+      channel,
+      ...(error ? { error } : {}),
+    } as SttStatusPayload;
+
+    this.sttChannelStates[channel] = {
+      state: payload.state,
+      provider: payload.provider,
+      ...(payload.error ? { error: payload.error } : {}),
+    };
+    this.broadcast('stt-status', payload);
+  }
+
+  public getSttRuntimeStatus(): Record<'interviewer' | 'user', SttChannelState> {
+    return {
+      interviewer: { ...this.sttChannelStates.interviewer },
+      user: { ...this.sttChannelStates.user },
+    };
+  }
+
+  public setAudioChannelEnabled(channel: 'interviewer' | 'user', enabled: boolean): SttChannelState {
+    this.audioChannelEnabled[channel] = enabled;
+
+    if (!enabled) {
+      this.broadcastSttChannelState(
+        channel,
+        'paused',
+        channel === 'interviewer' ? 'System audio channel paused' : 'Microphone channel paused'
+      );
+      return this.sttChannelStates[channel];
+    }
+
+    if (!this.isMeetingActive) {
+      this.broadcastSttChannelState(channel, 'reconnecting');
+      return this.sttChannelStates[channel];
+    }
+
+    this.broadcastSttChannelState(channel, 'reconnecting');
+    const provider = channel === 'interviewer' ? this.googleSTT : this.googleSTT_User;
+    this.broadcastSttChannelState(
+      channel,
+      provider ? 'connected' : 'failed',
+      provider ? undefined : `${channel === 'interviewer' ? 'Interviewer' : 'Microphone'} STT provider is not available`
+    );
+    return this.sttChannelStates[channel];
+  }
+
   private async reconfigureAudio(inputDeviceId?: string, outputDeviceId?: string): Promise<void> {
     console.log(`[Main] Reconfiguring Audio: Input=${inputDeviceId}, Output=${outputDeviceId}`);
 
@@ -1182,6 +1243,7 @@ export class AppState {
         if (_rcfgSysChunkCount <= 3 || _rcfgSysChunkCount % 500 === 0) {
           console.log(`[Main] (Reconfigured) SystemAudio->STT: chunk #${_rcfgSysChunkCount}, ${chunk.length}B, googleSTT=${this.googleSTT ? 'active' : 'NULL'}`);
         }
+        if (!this.audioChannelEnabled.interviewer) return;
         this.googleSTT?.write(chunk);
       });
       this.systemAudioCapture.on('sample_rate_changed', (rate: number) => {
@@ -1189,6 +1251,7 @@ export class AppState {
         this.googleSTT?.setSampleRate(rate);
       });
       this.systemAudioCapture.on('speech_ended', () => {
+        if (!this.audioChannelEnabled.interviewer) return;
         this.googleSTT?.notifySpeechEnded?.();
       });
       // PR #173: Re-wire recovery handler on the new capture instance after device reconfigure.
@@ -1209,6 +1272,7 @@ export class AppState {
           if (_dfltSysChunkCount <= 3 || _dfltSysChunkCount % 500 === 0) {
             console.log(`[Main] (Default) SystemAudio->STT: chunk #${_dfltSysChunkCount}, ${chunk.length}B, googleSTT=${this.googleSTT ? 'active' : 'NULL'}`);
           }
+          if (!this.audioChannelEnabled.interviewer) return;
           this.googleSTT?.write(chunk);
         });
         this.systemAudioCapture.on('sample_rate_changed', (rate: number) => {
@@ -1216,6 +1280,7 @@ export class AppState {
           this.googleSTT?.setSampleRate(rate);
         });
         this.systemAudioCapture.on('speech_ended', () => {
+          if (!this.audioChannelEnabled.interviewer) return;
           this.googleSTT?.notifySpeechEnded?.();
         });
         // PR #173: Recovery handler on fallback path too
@@ -1241,6 +1306,7 @@ export class AppState {
 
       this.microphoneCapture.on('data', (chunk: Buffer) => {
         // console.log('[Main] Mic chunk', chunk.length);
+        if (!this.audioChannelEnabled.user) return;
         this.googleSTT_User?.write(chunk);
       });
       this.microphoneCapture.on('sample_rate_changed', (rate: number) => {
@@ -1248,6 +1314,7 @@ export class AppState {
         this.googleSTT_User?.setSampleRate(rate);
       });
       this.microphoneCapture.on('speech_ended', () => {
+        if (!this.audioChannelEnabled.user) return;
         this.googleSTT_User?.notifySpeechEnded?.();
       });
       this.microphoneCapture.on('error', (err: Error) => {
@@ -1263,6 +1330,7 @@ export class AppState {
         this.googleSTT_User?.setSampleRate(rate);
 
         this.microphoneCapture.on('data', (chunk: Buffer) => {
+          if (!this.audioChannelEnabled.user) return;
           this.googleSTT_User?.write(chunk);
         });
         this.microphoneCapture.on('sample_rate_changed', (rate: number) => {
@@ -1270,6 +1338,7 @@ export class AppState {
           this.googleSTT_User?.setSampleRate(rate);
         });
         this.microphoneCapture.on('speech_ended', () => {
+          if (!this.audioChannelEnabled.user) return;
           this.googleSTT_User?.notifySpeechEnded?.();
         });
         this.microphoneCapture.on('error', (err: Error) => {
@@ -1292,6 +1361,16 @@ export class AppState {
     // before we null-out the STT instances. Without this, buffered 'data' events
     // still in-flight call this.googleSTT?.write() while googleSTT is already null.
     if (this.isMeetingActive) {
+      this.broadcastSttChannelState(
+        'interviewer',
+        this.audioChannelEnabled.interviewer ? 'reconnecting' : 'paused',
+        this.audioChannelEnabled.interviewer ? undefined : 'System audio channel paused'
+      );
+      this.broadcastSttChannelState(
+        'user',
+        this.audioChannelEnabled.user ? 'reconnecting' : 'paused',
+        this.audioChannelEnabled.user ? undefined : 'Microphone channel paused'
+      );
       this.systemAudioCapture?.stop();
       this.microphoneCapture?.stop();
     }
@@ -1315,9 +1394,23 @@ export class AppState {
     if (this.isMeetingActive) {
       this.setupSystemAudioPipeline();
       this.systemAudioCapture?.start();
-      this.microphoneCapture?.start();
       this.googleSTT?.start();
+      this.microphoneCapture?.start();
       this.googleSTT_User?.start();
+      this.broadcastSttChannelState(
+        'interviewer',
+        this.audioChannelEnabled.interviewer ? (this.googleSTT ? 'connected' : 'failed') : 'paused',
+        this.audioChannelEnabled.interviewer
+          ? (this.googleSTT ? undefined : 'Interviewer STT provider is not available')
+          : 'System audio channel paused'
+      );
+      this.broadcastSttChannelState(
+        'user',
+        this.audioChannelEnabled.user ? (this.googleSTT_User ? 'connected' : 'failed') : 'paused',
+        this.audioChannelEnabled.user
+          ? (this.googleSTT_User ? undefined : 'Microphone STT provider is not available')
+          : 'Microphone channel paused'
+      );
     }
 
     console.log('[Main] STT Provider reconfigured');
@@ -1568,6 +1661,21 @@ export class AppState {
         // Start Microphone
         this.microphoneCapture?.start();
         this.googleSTT_User?.start();
+
+        this.broadcastSttChannelState(
+          'interviewer',
+          this.audioChannelEnabled.interviewer ? (this.googleSTT ? 'connected' : 'failed') : 'paused',
+          this.audioChannelEnabled.interviewer
+            ? (this.googleSTT ? undefined : 'Interviewer STT provider is not available')
+            : 'System audio channel paused'
+        );
+        this.broadcastSttChannelState(
+          'user',
+          this.audioChannelEnabled.user ? (this.googleSTT_User ? 'connected' : 'failed') : 'paused',
+          this.audioChannelEnabled.user
+            ? (this.googleSTT_User ? undefined : 'Microphone STT provider is not available')
+            : 'Microphone channel paused'
+        );
 
         // Start JIT RAG live indexing
         if (this.ragManager) {

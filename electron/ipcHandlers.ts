@@ -470,7 +470,9 @@ export function initializeIpcHandlers(appState: AppState): void {
 
       try {
         // USE streamChat which handles routing
-        const stream = llmHelper.streamChat(message, imagePaths, context, options?.skipSystemPrompt ? "" : undefined, options?.ignoreKnowledgeMode);
+        const streamContext = options?.skipSystemPrompt ? undefined : context;
+        const systemPromptOverride = options?.skipSystemPrompt ? context : undefined;
+        const stream = llmHelper.streamChat(message, imagePaths, streamContext, systemPromptOverride, options?.ignoreKnowledgeMode);
 
         for await (const token of stream) {
           // Bail if a newer stream has taken over (user triggered a new request)
@@ -1591,6 +1593,9 @@ export function initializeIpcHandlers(appState: AppState): void {
         hasIbmWatsonKey: hasKey(creds.ibmWatsonApiKey),
         ibmWatsonRegion: creds.ibmWatsonRegion || 'us-south',
         hasSonioxKey: hasKey(creds.sonioxApiKey),
+        wisperServerUrl: creds.wisperServerUrl || 'https://192.168.1.111:3000',
+        wisperBeamSize: creds.wisperBeamSize || 3,
+        wisperSilenceThreshold: creds.wisperSilenceThreshold || 1.5,
         localWhisperModel: creds.localWhisperModel || 'Xenova/whisper-base',
         localWhisperBackend: creds.localWhisperBackend || 'wasm',
         // STT key values — returned so the settings UI can pre-populate input fields.
@@ -1611,7 +1616,7 @@ export function initializeIpcHandlers(appState: AppState): void {
         claudePreferredModel: creds.claudePreferredModel || undefined,
       };
     } catch (error: any) {
-      return { hasGeminiKey: false, hasGroqKey: false, hasOpenaiKey: false, hasClaudeKey: false, hasNativelyKey: false, googleServiceAccountPath: null, sttProvider: 'none', groqSttModel: 'whisper-large-v3-turbo', hasSttGroqKey: false, hasSttOpenaiKey: false, hasDeepgramKey: false, hasElevenLabsKey: false, hasAzureKey: false, azureRegion: 'eastus', hasIbmWatsonKey: false, ibmWatsonRegion: 'us-south', hasSonioxKey: false, hasTavilyKey: false, sttGroqKey: '', sttOpenaiKey: '', sttDeepgramKey: '', sttElevenLabsKey: '', sttAzureKey: '', sttIbmKey: '', sttSonioxKey: '' };
+      return { hasGeminiKey: false, hasGroqKey: false, hasOpenaiKey: false, hasClaudeKey: false, hasNativelyKey: false, googleServiceAccountPath: null, sttProvider: 'none', groqSttModel: 'whisper-large-v3-turbo', hasSttGroqKey: false, hasSttOpenaiKey: false, hasDeepgramKey: false, hasElevenLabsKey: false, hasAzureKey: false, azureRegion: 'eastus', hasIbmWatsonKey: false, ibmWatsonRegion: 'us-south', hasSonioxKey: false, hasTavilyKey: false, wisperServerUrl: 'https://192.168.1.111:3000', wisperBeamSize: 3, wisperSilenceThreshold: 1.5, sttGroqKey: '', sttOpenaiKey: '', sttDeepgramKey: '', sttElevenLabsKey: '', sttAzureKey: '', sttIbmKey: '', sttSonioxKey: '' };
     }
   });
 
@@ -1659,7 +1664,7 @@ export function initializeIpcHandlers(appState: AppState): void {
   // STT Provider Management Handlers
   // ==========================================
 
-  safeHandle("set-stt-provider", async (_, provider: 'none' | 'google' | 'groq' | 'openai' | 'deepgram' | 'elevenlabs' | 'azure' | 'ibmwatson' | 'soniox' | 'natively') => {
+  safeHandle("set-stt-provider", async (_, provider: 'none' | 'google' | 'groq' | 'openai' | 'deepgram' | 'elevenlabs' | 'azure' | 'ibmwatson' | 'soniox' | 'natively' | 'local' | 'wisper') => {
     try {
       const { CredentialsManager } = require('./services/CredentialsManager');
       CredentialsManager.getInstance().setSttProvider(provider);
@@ -1768,6 +1773,25 @@ export function initializeIpcHandlers(appState: AppState): void {
       return { success: true };
     } catch (error: any) {
       console.error("Error setting local Whisper backend:", error);
+      return { success: false, error: error.message };
+    }
+  });
+
+  safeHandle("set-wisper-server-config", async (_, config: { baseUrl: string; beamSize: number; silenceThreshold: number }) => {
+    try {
+      const { CredentialsManager } = require('./services/CredentialsManager');
+      CredentialsManager.getInstance().setWisperServerConfig(
+        config.baseUrl,
+        Number(config.beamSize),
+        Number(config.silenceThreshold)
+      );
+      await appState.reconfigureSttProvider();
+      BrowserWindow.getAllWindows().forEach(win => {
+        if (!win.isDestroyed()) win.webContents.send('credentials-changed');
+      });
+      return { success: true };
+    } catch (error: any) {
+      console.error("Error setting Wisper server config:", error);
       return { success: false, error: error.message };
     }
   });
@@ -1911,6 +1935,40 @@ export function initializeIpcHandlers(appState: AppState): void {
     // Remove patterns like ": sk-***...***" or ": sdasdada***...dwwC"
     return msg.replace(/:\s*[a-zA-Z0-9*]+\*+[a-zA-Z0-9*]+\.?$/g, '').trim();
   };
+
+  safeHandle("test-wisper-server-connection", async (_, baseUrl: string) => {
+    try {
+      const https = require('https');
+      const http = require('http');
+      const normalizedBaseUrl = (baseUrl || 'https://192.168.1.111:3000').trim().replace(/\/+$/, '');
+      const statusUrl = new URL('/api/wisper/status', normalizedBaseUrl);
+      const transport = statusUrl.protocol === 'https:' ? https : http;
+
+      await new Promise<void>((resolve, reject) => {
+        const req = transport.get(statusUrl, { rejectUnauthorized: false, timeout: 5000 }, (res: any) => {
+          let body = '';
+          res.setEncoding('utf8');
+          res.on('data', (chunk: string) => { body += chunk; });
+          res.on('end', () => {
+            if (res.statusCode >= 200 && res.statusCode < 300) {
+              resolve();
+            } else {
+              reject(new Error(`HTTP ${res.statusCode}: ${body.slice(0, 160)}`));
+            }
+          });
+        });
+        req.on('timeout', () => {
+          req.destroy(new Error('Connection timed out'));
+        });
+        req.on('error', reject);
+      });
+
+      return { success: true };
+    } catch (error: any) {
+      console.error("Error testing Wisper server:", error);
+      return { success: false, error: error.message };
+    }
+  });
 
   safeHandle("test-stt-connection", async (_, provider: 'groq' | 'openai' | 'deepgram' | 'elevenlabs' | 'azure' | 'ibmwatson' | 'soniox', apiKey: string, region?: string) => {
     console.log(`[IPC] Received test - stt - connection request for provider: ${provider} `);
@@ -2311,6 +2369,14 @@ export function initializeIpcHandlers(appState: AppState): void {
   safeHandle("native-audio-status", async () => {
     // Always return true or pseudo-status since it's "driverless"
     return { connected: true };
+  });
+
+  safeHandle("get-stt-runtime-status", async () => {
+    return appState.getSttRuntimeStatus();
+  });
+
+  safeHandle("set-audio-channel-enabled", async (_event, channel: 'interviewer' | 'user', enabled: boolean) => {
+    return appState.setAudioChannelEnabled(channel, enabled);
   });
 
   safeHandle("get-input-devices", async () => {
@@ -3398,7 +3464,7 @@ export function initializeIpcHandlers(appState: AppState): void {
   safeHandle("modes:upload-reference-file", async (_, modeId: string) => {
     try {
       if (!isProOrTrialActive()) return { success: false, error: 'pro_required' };
-      const result = await dialog.showOpenDialog({
+      const result: any = await dialog.showOpenDialog({
         properties: ['openFile'],
         filters: [
           { name: 'Text & Documents', extensions: ['txt', 'md', 'pdf', 'docx', 'doc'] },
@@ -3507,4 +3573,3 @@ export function initializeIpcHandlers(appState: AppState): void {
     }
   });
 }
-

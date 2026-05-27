@@ -61,7 +61,7 @@ interface ElectronAPI {
   setClaudeApiKey: (apiKey: string) => Promise<{ success: boolean; error?: string }>
   setNativelyApiKey: (apiKey: string) => Promise<{ success: boolean; error?: string }>
   getNativelyUsage: () => Promise<{ ok: boolean; plan?: string; quota?: { transcription: { used: number; limit: number; remaining: number }; ai: { used: number; limit: number; remaining: number }; search: { used: number; limit: number; remaining: number }; resets_at: string }; member_since?: string; error?: string; status?: number }>
-  getStoredCredentials: () => Promise<{ hasGeminiKey: boolean; hasGroqKey: boolean; hasOpenaiKey: boolean; hasClaudeKey: boolean; hasNativelyKey: boolean; googleServiceAccountPath: string | null; sttProvider: string; hasSttGroqKey: boolean; hasSttOpenaiKey: boolean; hasDeepgramKey: boolean; hasElevenLabsKey: boolean; hasAzureKey: boolean; azureRegion: string; hasIbmWatsonKey: boolean; ibmWatsonRegion: string; hasSonioxKey: boolean }>
+  getStoredCredentials: () => Promise<{ hasGeminiKey: boolean; hasGroqKey: boolean; hasOpenaiKey: boolean; hasClaudeKey: boolean; hasNativelyKey: boolean; googleServiceAccountPath: string | null; sttProvider: string; hasSttGroqKey: boolean; hasSttOpenaiKey: boolean; hasDeepgramKey: boolean; hasElevenLabsKey: boolean; hasAzureKey: boolean; azureRegion: string; hasIbmWatsonKey: boolean; ibmWatsonRegion: string; hasSonioxKey: boolean; wisperServerUrl?: string; wisperBeamSize?: number; wisperSilenceThreshold?: number }>
   // Free Trial
   startTrial:     () => Promise<{ ok: boolean; trial_token?: string; started_at?: string; expires_at?: string; expired?: boolean; already_used?: boolean; converted_to?: string | null; usage?: { ai: number; stt_seconds: number; search: number }; limits?: { duration_ms: number; ai_requests: number; stt_minutes: number; search_requests: number }; error?: string; status?: number }>
   getTrialStatus: () => Promise<{ ok: boolean; expired?: boolean; remaining_ms?: number; started_at?: string; expires_at?: string; converted_to?: string | null; usage?: { ai: number; stt_seconds: number; search: number }; limits?: object; error?: string }>
@@ -72,7 +72,7 @@ interface ElectronAPI {
   onModesActiveCleared: (cb: () => void) => () => void
 
   // STT Provider Management
-  setSttProvider: (provider: 'none' | 'google' | 'groq' | 'openai' | 'deepgram' | 'elevenlabs' | 'azure' | 'ibmwatson' | 'soniox' | 'natively') => Promise<{ success: boolean; error?: string }>
+  setSttProvider: (provider: 'none' | 'google' | 'groq' | 'openai' | 'deepgram' | 'elevenlabs' | 'azure' | 'ibmwatson' | 'soniox' | 'natively' | 'local' | 'wisper') => Promise<{ success: boolean; error?: string }>
   getSttProvider: () => Promise<string>
   setGroqSttApiKey: (apiKey: string) => Promise<{ success: boolean; error?: string }>
   setOpenAiSttApiKey: (apiKey: string) => Promise<{ success: boolean; error?: string }>
@@ -86,6 +86,8 @@ interface ElectronAPI {
   setLocalWhisperBackend: (backend: 'wasm' | 'cpp') => Promise<{ success: boolean; error?: string }>
   checkLocalWhisperStatus: () => Promise<{ downloaded: boolean; model: string; backend?: string; error?: string }>
   preloadLocalWhisperModel: () => Promise<{ success: boolean; error?: string }>
+  setWisperServerConfig: (config: { baseUrl: string; beamSize: number; silenceThreshold: number }) => Promise<{ success: boolean; error?: string }>
+  testWisperServerConnection: (baseUrl: string) => Promise<{ success: boolean; error?: string }>
   setSonioxApiKey: (apiKey: string) => Promise<{ success: boolean; error?: string }>
   setIbmWatsonRegion: (region: string) => Promise<{ success: boolean; error?: string }>
   testSttConnection: (provider: 'groq' | 'openai' | 'deepgram' | 'elevenlabs' | 'azure' | 'ibmwatson' | 'soniox', apiKey: string, region?: string) => Promise<{ success: boolean; error?: string }>
@@ -114,7 +116,9 @@ interface ElectronAPI {
   onSystemAudioPermissionDenied: (callback: (message: string) => void) => () => void
 
   // STT Status Events
-  onSttStatusChanged: (callback: (data: { state: 'connected' | 'reconnecting' | 'failed'; provider: string; error?: string; channel: 'user' | 'interviewer'; reconnectAttempts?: number }) => void) => () => void
+  onSttStatusChanged: (callback: (data: { state: 'connected' | 'reconnecting' | 'failed' | 'paused'; provider: string; error?: string; channel: 'user' | 'interviewer'; reconnectAttempts?: number }) => void) => () => void
+  getSttRuntimeStatus: () => Promise<{ interviewer: { state: 'connected' | 'reconnecting' | 'failed' | 'paused'; provider: string; error?: string }; user: { state: 'connected' | 'reconnecting' | 'failed' | 'paused'; provider: string; error?: string } }>
+  setAudioChannelEnabled: (channel: 'interviewer' | 'user', enabled: boolean) => Promise<{ state: 'connected' | 'reconnecting' | 'failed' | 'paused'; provider: string; error?: string }>
 
   // Intelligence Mode IPC
   generateAssist: () => Promise<{ insight: string | null }>
@@ -584,7 +588,7 @@ contextBridge.exposeInMainWorld("electronAPI", {
   },
 
   // STT Provider Management
-  setSttProvider: (provider: 'none' | 'google' | 'groq' | 'openai' | 'deepgram' | 'elevenlabs' | 'azure' | 'ibmwatson' | 'soniox' | 'natively') => ipcRenderer.invoke("set-stt-provider", provider),
+  setSttProvider: (provider: 'none' | 'google' | 'groq' | 'openai' | 'deepgram' | 'elevenlabs' | 'azure' | 'ibmwatson' | 'soniox' | 'natively' | 'local' | 'wisper') => ipcRenderer.invoke("set-stt-provider", provider),
   getSttProvider: () => ipcRenderer.invoke("get-stt-provider"),
   setGroqSttApiKey: (apiKey: string) => ipcRenderer.invoke("set-groq-stt-api-key", apiKey),
   setOpenAiSttApiKey: (apiKey: string) => ipcRenderer.invoke("set-openai-stt-api-key", apiKey),
@@ -598,6 +602,8 @@ contextBridge.exposeInMainWorld("electronAPI", {
   setLocalWhisperBackend: (backend: 'wasm' | 'cpp') => ipcRenderer.invoke("set-local-whisper-backend", backend),
   checkLocalWhisperStatus: () => ipcRenderer.invoke("check-local-whisper-status"),
   preloadLocalWhisperModel: () => ipcRenderer.invoke("preload-local-whisper-model"),
+  setWisperServerConfig: (config: { baseUrl: string; beamSize: number; silenceThreshold: number }) => ipcRenderer.invoke("set-wisper-server-config", config),
+  testWisperServerConnection: (baseUrl: string) => ipcRenderer.invoke("test-wisper-server-connection", baseUrl),
   setSonioxApiKey: (apiKey: string) => ipcRenderer.invoke("set-soniox-api-key", apiKey),
   setIbmWatsonRegion: (region: string) => ipcRenderer.invoke("set-ibmwatson-region", region),
   testSttConnection: (provider: 'groq' | 'openai' | 'deepgram' | 'elevenlabs' | 'azure' | 'ibmwatson' | 'soniox', apiKey: string, region?: string) => ipcRenderer.invoke("test-stt-connection", provider, apiKey, region),
@@ -668,6 +674,8 @@ contextBridge.exposeInMainWorld("electronAPI", {
     ipcRenderer.invoke("generate-suggestion", context, lastQuestion),
 
   getNativeAudioStatus: () => ipcRenderer.invoke("native-audio-status"),
+  getSttRuntimeStatus: () => ipcRenderer.invoke("get-stt-runtime-status"),
+  setAudioChannelEnabled: (channel: 'interviewer' | 'user', enabled: boolean) => ipcRenderer.invoke("set-audio-channel-enabled", channel, enabled),
   getInputDevices: () => ipcRenderer.invoke("get-input-devices"),
   getOutputDevices: () => ipcRenderer.invoke("get-output-devices"),
   setRecognitionLanguage: (key: string) => ipcRenderer.invoke("set-recognition-language", key),
@@ -687,7 +695,7 @@ contextBridge.exposeInMainWorld("electronAPI", {
   },
 
   // STT Status Events
-  onSttStatusChanged: (callback: (data: { state: 'connected' | 'reconnecting' | 'failed'; provider: string; error?: string; channel: 'user' | 'interviewer'; reconnectAttempts?: number }) => void) => {
+  onSttStatusChanged: (callback: (data: { state: 'connected' | 'reconnecting' | 'failed' | 'paused'; provider: string; error?: string; channel: 'user' | 'interviewer'; reconnectAttempts?: number }) => void) => {
     const subscription = (_: any, data: any) => callback(data);
     ipcRenderer.on('stt-status', subscription);
     return () => { ipcRenderer.removeListener('stt-status', subscription); };

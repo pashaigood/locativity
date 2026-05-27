@@ -852,11 +852,16 @@ const SettingsOverlay: React.FC<SettingsOverlayProps> = ({ isOpen, onClose, init
     const [useExperimentalSck, setUseExperimentalSck] = useState(false);
 
     // STT Provider settings
-    const [sttProvider, setSttProvider] = useState<'none' | 'google' | 'groq' | 'openai' | 'deepgram' | 'elevenlabs' | 'azure' | 'ibmwatson' | 'soniox' | 'natively' | 'local'>('none');
+    const [sttProvider, setSttProvider] = useState<'none' | 'google' | 'groq' | 'openai' | 'deepgram' | 'elevenlabs' | 'azure' | 'ibmwatson' | 'soniox' | 'natively' | 'local' | 'wisper'>('none');
     const [groqSttModel, setGroqSttModel] = useState('whisper-large-v3-turbo');
     const [localWhisperModel, setLocalWhisperModel] = useState('Xenova/whisper-base');
     const [localWhisperBackend, setLocalWhisperBackend] = useState<'wasm' | 'cpp'>('wasm');
     const [localWhisperStatus, setLocalWhisperStatus] = useState<'unknown' | 'checking' | 'not_downloaded' | 'downloading' | 'ready' | 'error'>('unknown');
+    const [wisperServerUrl, setWisperServerUrl] = useState('https://192.168.1.111:3000');
+    const [wisperBeamSize, setWisperBeamSize] = useState(3);
+    const [wisperSilenceThreshold, setWisperSilenceThreshold] = useState(1.5);
+    const [wisperTestStatus, setWisperTestStatus] = useState<'idle' | 'testing' | 'success' | 'error'>('idle');
+    const [wisperTestError, setWisperTestError] = useState('');
     const [sttGroqKey, setSttGroqKey] = useState('');
     const [sttOpenaiKey, setSttOpenaiKey] = useState('');
     const [sttDeepgramKey, setSttDeepgramKey] = useState('');
@@ -905,6 +910,9 @@ const SettingsOverlay: React.FC<SettingsOverlayProps> = ({ isOpen, onClose, init
                     if (creds.groqSttModel) setGroqSttModel(creds.groqSttModel);
                     if (creds.localWhisperModel) setLocalWhisperModel(creds.localWhisperModel);
                     if (creds.localWhisperBackend) setLocalWhisperBackend(creds.localWhisperBackend);
+                    if (creds.wisperServerUrl) setWisperServerUrl(creds.wisperServerUrl);
+                    if (creds.wisperBeamSize) setWisperBeamSize(creds.wisperBeamSize);
+                    if (creds.wisperSilenceThreshold) setWisperSilenceThreshold(creds.wisperSilenceThreshold);
                     if (creds.sttProvider === 'local') {
                         window.electronAPI?.checkLocalWhisperStatus?.().then((s: any) => {
                             setLocalWhisperStatus(s?.downloaded ? 'ready' : 'not_downloaded');
@@ -951,6 +959,9 @@ const SettingsOverlay: React.FC<SettingsOverlayProps> = ({ isOpen, onClose, init
                     if (creds.groqSttModel) setGroqSttModel(creds.groqSttModel);
                     if (creds.localWhisperModel) setLocalWhisperModel(creds.localWhisperModel);
                     if (creds.localWhisperBackend) setLocalWhisperBackend(creds.localWhisperBackend);
+                    if (creds.wisperServerUrl) setWisperServerUrl(creds.wisperServerUrl);
+                    if (creds.wisperBeamSize) setWisperBeamSize(creds.wisperBeamSize);
+                    if (creds.wisperSilenceThreshold) setWisperSilenceThreshold(creds.wisperSilenceThreshold);
                     setHasNativelyKey(creds.hasNativelyKey || false);
                     setHasStoredSttGroqKey(creds.hasSttGroqKey);
                     setHasStoredSttOpenaiKey(creds.hasSttOpenaiKey);
@@ -965,11 +976,13 @@ const SettingsOverlay: React.FC<SettingsOverlayProps> = ({ isOpen, onClose, init
         return () => unsubscribe();
     }, []); // mount-once: isOpen is checked inside the callback
 
-    const handleSttProviderChange = async (provider: 'none' | 'google' | 'groq' | 'openai' | 'deepgram' | 'elevenlabs' | 'azure' | 'ibmwatson' | 'soniox' | 'natively' | 'local') => {
+    const handleSttProviderChange = async (provider: 'none' | 'google' | 'groq' | 'openai' | 'deepgram' | 'elevenlabs' | 'azure' | 'ibmwatson' | 'soniox' | 'natively' | 'local' | 'wisper') => {
         setSttProvider(provider);
         setIsSttDropdownOpen(false);
         setSttTestStatus('idle');
         setSttTestError('');
+        setWisperTestStatus('idle');
+        setWisperTestError('');
         if (provider === 'local') {
             setLocalWhisperStatus('checking');
             try {
@@ -1113,7 +1126,7 @@ const SettingsOverlay: React.FC<SettingsOverlayProps> = ({ isOpen, onClose, init
     };
 
     const handleTestSttConnection = async () => {
-        if (sttProvider === 'none' || sttProvider === 'google' || sttProvider === 'natively' || sttProvider === 'local') return;
+        if (sttProvider === 'none' || sttProvider === 'google' || sttProvider === 'natively' || sttProvider === 'local' || sttProvider === 'wisper') return;
         const keyMap: Record<string, string> = {
             groq: sttGroqKey, openai: sttOpenaiKey, deepgram: sttDeepgramKey,
             elevenlabs: sttElevenLabsKey, azure: sttAzureKey, ibmwatson: sttIbmKey,
@@ -1145,6 +1158,51 @@ const SettingsOverlay: React.FC<SettingsOverlayProps> = ({ isOpen, onClose, init
         } catch (e: any) {
             setSttTestStatus('error');
             setSttTestError(e.message || 'Test failed');
+        }
+    };
+
+    const saveWisperConfig = async () => {
+        const cleanUrl = wisperServerUrl.trim();
+        if (!cleanUrl) {
+            setWisperTestStatus('error');
+            setWisperTestError('Server URL is required');
+            return;
+        }
+
+        try {
+            const result = await window.electronAPI?.setWisperServerConfig?.({
+                baseUrl: cleanUrl,
+                beamSize: wisperBeamSize,
+                silenceThreshold: wisperSilenceThreshold,
+            });
+            if (!result?.success) {
+                setWisperTestStatus('error');
+                setWisperTestError(result?.error || 'Failed to save Wisper config');
+                return;
+            }
+            setSttSaved(true);
+            setTimeout(() => setSttSaved(false), 2000);
+        } catch (e: any) {
+            setWisperTestStatus('error');
+            setWisperTestError(e.message || 'Failed to save Wisper config');
+        }
+    };
+
+    const testWisperConnection = async () => {
+        setWisperTestStatus('testing');
+        setWisperTestError('');
+        try {
+            const result = await window.electronAPI?.testWisperServerConnection?.(wisperServerUrl.trim());
+            if (result?.success) {
+                setWisperTestStatus('success');
+                setTimeout(() => setWisperTestStatus('idle'), 3000);
+            } else {
+                setWisperTestStatus('error');
+                setWisperTestError(result?.error || 'Connection failed');
+            }
+        } catch (e: any) {
+            setWisperTestStatus('error');
+            setWisperTestError(e.message || 'Connection failed');
         }
     };
 
@@ -2977,6 +3035,7 @@ const SettingsOverlay: React.FC<SettingsOverlayProps> = ({ isOpen, onClose, init
                                                             { id: 'azure', label: 'Azure Speech', badge: hasStoredAzureKey ? 'Saved' : null, desc: 'Microsoft Cognitive Services STT', color: 'cyan', icon: <Mic size={14} /> },
                                                             { id: 'ibmwatson', label: 'IBM Watson', badge: hasStoredIbmWatsonKey ? 'Saved' : null, desc: 'IBM Watson cloud STT service', color: 'indigo', icon: <Mic size={14} /> },
                                                             { id: 'soniox', label: 'Soniox', badge: hasStoredSonioxKey ? 'Saved' : null, recommended: true, desc: '60+ languages, multilingual, domain context', color: 'cyan', icon: <Mic size={14} /> },
+                                                            { id: 'wisper', label: 'Wisper Server', badge: 'Local' as const, recommended: true, desc: 'Streaming faster-whisper with instant interim text', color: 'emerald', icon: <Mic size={14} /> },
                                                             { id: 'local', label: 'Local Whisper', badge: null, desc: 'Offline — no API key needed', color: 'slate', icon: <Mic size={14} /> },
                                                         ]}
                                                     />
@@ -3153,6 +3212,82 @@ const SettingsOverlay: React.FC<SettingsOverlayProps> = ({ isOpen, onClose, init
                                                 </div>
                                             )}
 
+                                            {/* Wisper Server Config */}
+                                            {sttProvider === 'wisper' && (
+                                                <div className="bg-bg-card rounded-xl border border-border-subtle p-4 space-y-3">
+                                                    <div>
+                                                        <label className="text-xs font-medium text-text-secondary block mb-1.5">Server URL</label>
+                                                        <input
+                                                            type="text"
+                                                            value={wisperServerUrl}
+                                                            onChange={(e) => {
+                                                                setWisperServerUrl(e.target.value);
+                                                                setWisperTestStatus('idle');
+                                                                setWisperTestError('');
+                                                            }}
+                                                            placeholder="https://192.168.1.111:3000"
+                                                            className="w-full bg-bg-input border border-border-subtle rounded-lg px-3 py-2 text-sm text-text-primary placeholder-text-tertiary focus:outline-none focus:border-accent-primary transition-colors"
+                                                        />
+                                                        <p className="text-[10px] text-text-tertiary mt-1.5">Uses /api/wisper/stream for live PCM and /api/wisper/status for connection checks.</p>
+                                                    </div>
+
+                                                    <div className="grid grid-cols-2 gap-3">
+                                                        <div>
+                                                            <label className="text-xs font-medium text-text-secondary block mb-1.5">Beam Size</label>
+                                                            <input
+                                                                type="number"
+                                                                min={1}
+                                                                max={5}
+                                                                value={wisperBeamSize}
+                                                                onChange={(e) => setWisperBeamSize(Math.max(1, Math.min(5, Number(e.target.value) || 3)))}
+                                                                className="w-full bg-bg-input border border-border-subtle rounded-lg px-3 py-2 text-sm text-text-primary focus:outline-none focus:border-accent-primary transition-colors"
+                                                            />
+                                                        </div>
+                                                        <div>
+                                                            <label className="text-xs font-medium text-text-secondary block mb-1.5">Silence Threshold</label>
+                                                            <input
+                                                                type="number"
+                                                                min={0.5}
+                                                                max={3}
+                                                                step={0.1}
+                                                                value={wisperSilenceThreshold}
+                                                                onChange={(e) => setWisperSilenceThreshold(Math.max(0.5, Math.min(3, Number(e.target.value) || 1.5)))}
+                                                                className="w-full bg-bg-input border border-border-subtle rounded-lg px-3 py-2 text-sm text-text-primary focus:outline-none focus:border-accent-primary transition-colors"
+                                                            />
+                                                        </div>
+                                                    </div>
+
+                                                    <div className="flex items-center gap-3 pt-1">
+                                                        <button
+                                                            onClick={saveWisperConfig}
+                                                            disabled={!wisperServerUrl.trim()}
+                                                            className={`px-4 py-2 rounded-lg text-xs font-medium transition-colors ${sttSaved
+                                                                ? 'bg-green-500/20 text-green-400'
+                                                                : 'bg-bg-input hover:bg-bg-input/80 border border-border-subtle text-text-primary disabled:opacity-50'
+                                                                }`}
+                                                        >
+                                                            {sttSaved ? 'Saved!' : 'Save'}
+                                                        </button>
+                                                        <button
+                                                            onClick={testWisperConnection}
+                                                            disabled={wisperTestStatus === 'testing' || !wisperServerUrl.trim()}
+                                                            className="text-xs bg-bg-input hover:bg-bg-elevated text-text-primary px-3 py-2 rounded-lg transition-colors flex items-center gap-2 disabled:opacity-50"
+                                                        >
+                                                            {wisperTestStatus === 'testing' ? (
+                                                                <><RefreshCw size={12} className="animate-spin" /> Testing...</>
+                                                            ) : wisperTestStatus === 'success' ? (
+                                                                <><Check size={12} className="text-green-500" /> Connected</>
+                                                            ) : (
+                                                                <>Test Connection</>
+                                                            )}
+                                                        </button>
+                                                        {wisperTestStatus === 'error' && (
+                                                            <span className="text-xs text-red-400">{wisperTestError}</span>
+                                                        )}
+                                                    </div>
+                                                </div>
+                                            )}
+
                                             {/* Google Cloud Service Account */}
                                             {sttProvider === 'google' && (
                                                 <div className="bg-bg-card rounded-xl border border-border-subtle p-4">
@@ -3183,7 +3318,7 @@ const SettingsOverlay: React.FC<SettingsOverlayProps> = ({ isOpen, onClose, init
                                             )}
 
                                             {/* API Key Input (non-Google providers) */}
-                                            {sttProvider !== 'google' && sttProvider !== 'local' && (
+                                            {sttProvider !== 'google' && sttProvider !== 'local' && sttProvider !== 'natively' && sttProvider !== 'wisper' && (
                                                 <div className="bg-bg-card rounded-xl border border-border-subtle p-4 space-y-3">
                                                     <label className="text-xs font-medium text-text-secondary block">
                                                         {sttProvider === 'groq' ? 'Groq' : sttProvider === 'openai' ? 'OpenAI STT' : sttProvider === 'elevenlabs' ? 'ElevenLabs' : sttProvider === 'azure' ? 'Azure' : sttProvider === 'ibmwatson' ? 'IBM Watson' : sttProvider === 'soniox' ? 'Soniox' : 'Deepgram'} API Key
@@ -3236,6 +3371,7 @@ const SettingsOverlay: React.FC<SettingsOverlayProps> = ({ isOpen, onClose, init
                                                                 const keyMap: Record<string, string> = {
                                                                     groq: sttGroqKey, openai: sttOpenaiKey, deepgram: sttDeepgramKey,
                                                                     elevenlabs: sttElevenLabsKey, azure: sttAzureKey, ibmwatson: sttIbmKey,
+                                                                    soniox: sttSonioxKey,
                                                                 };
                                                                 handleSttKeySubmit(sttProvider as any, keyMap[sttProvider] || '');
                                                             }}

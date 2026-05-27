@@ -5,7 +5,7 @@ interface ChannelCardProps {
     /** Channel name displayed in header */
     name: string;
     /** Channel status */
-    status: 'connected' | 'reconnecting' | 'failed';
+    status: 'connected' | 'reconnecting' | 'failed' | 'paused';
     /** STT provider name (e.g. 'google', 'openai', 'deepgram') */
     provider?: string;
     /** Raw error string */
@@ -51,23 +51,23 @@ const ChannelCard: React.FC<ChannelCardProps> = ({
         }
     };
 
-    const icon = status === 'failed' ? iconFailed : status === 'reconnecting' ? iconReconnecting : iconConnected;
+    const icon = status === 'failed' ? iconFailed : status === 'reconnecting' || status === 'paused' ? iconReconnecting : iconConnected;
 
-    const statusLabel = status === 'connected' ? 'Operational' : status === 'reconnecting' ? 'Reconnecting...' : 'Error';
+    const statusLabel = status === 'connected' ? 'Operational' : status === 'reconnecting' ? 'Reconnecting...' : status === 'paused' ? 'Paused' : 'Error';
     const label = providerLabel(provider);
 
     return (
         <div className={`relative rounded-xl transition-all duration-300 ${
             status === 'failed'
                 ? 'bg-gradient-to-br from-red-500/8 to-red-500/3 border border-red-500/15'
-                : status === 'reconnecting'
+                : status === 'reconnecting' || status === 'paused'
                     ? 'bg-gradient-to-br from-amber-500/8 to-amber-500/3 border border-amber-500/15'
                     : 'bg-gradient-to-br from-sky-500/4 to-sky-500/2 border border-sky-500/10'
         }`}>
             {/* Status indicator line */}
             <div className={`absolute top-0 left-3 right-3 h-px ${
                 status === 'failed' ? 'bg-gradient-to-r from-red-500/40 to-transparent' :
-                status === 'reconnecting' ? 'bg-gradient-to-r from-amber-500/40 to-transparent' :
+                status === 'reconnecting' || status === 'paused' ? 'bg-gradient-to-r from-amber-500/40 to-transparent' :
                 'bg-gradient-to-r from-sky-500/40 to-transparent'
             }`} />
 
@@ -76,7 +76,7 @@ const ChannelCard: React.FC<ChannelCardProps> = ({
                 <div className="flex items-center gap-2">
                     <div className={`flex items-center justify-center w-8 h-8 rounded-lg ${
                         status === 'failed' ? 'bg-red-500/15' :
-                        status === 'reconnecting' ? 'bg-amber-500/15' :
+                        status === 'reconnecting' || status === 'paused' ? 'bg-amber-500/15' :
                         'bg-sky-500/10'
                     }`}>
                         <div className={`w-4 h-4 ${

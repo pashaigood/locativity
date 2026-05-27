@@ -33,11 +33,14 @@ export interface StoredCredentials {
     defaultModel?: string;
     nativelyApiKey?: string;
     // STT Provider settings
-    sttProvider?: 'none' | 'google' | 'groq' | 'openai' | 'deepgram' | 'elevenlabs' | 'azure' | 'ibmwatson' | 'soniox' | 'natively' | 'local';
+    sttProvider?: 'none' | 'google' | 'groq' | 'openai' | 'deepgram' | 'elevenlabs' | 'azure' | 'ibmwatson' | 'soniox' | 'natively' | 'local' | 'wisper';
     groqSttApiKey?: string;
     groqSttModel?: string;
     localWhisperModel?: string;
     localWhisperBackend?: 'wasm' | 'cpp';
+    wisperServerUrl?: string;
+    wisperBeamSize?: number;
+    wisperSilenceThreshold?: number;
     openAiSttApiKey?: string;
     deepgramApiKey?: string;
     elevenLabsApiKey?: string;
@@ -114,7 +117,7 @@ export class CredentialsManager {
         return this.credentials.customProviders || [];
     }
 
-    public getSttProvider(): 'none' | 'google' | 'groq' | 'openai' | 'deepgram' | 'elevenlabs' | 'azure' | 'ibmwatson' | 'soniox' | 'natively' | 'local' {
+    public getSttProvider(): 'none' | 'google' | 'groq' | 'openai' | 'deepgram' | 'elevenlabs' | 'azure' | 'ibmwatson' | 'soniox' | 'natively' | 'local' | 'wisper' {
         const provider = this.credentials.sttProvider || 'none';
         // Self-heal: if provider is 'none' but a Natively key exists, the user is in a
         // broken state (key cleared then re-entered via a path that skipped auto-promote,
@@ -166,6 +169,18 @@ export class CredentialsManager {
 
     public getSonioxApiKey(): string | undefined {
         return this.credentials.sonioxApiKey;
+    }
+
+    public getWisperServerUrl(): string {
+        return this.credentials.wisperServerUrl || 'https://192.168.1.111:3000';
+    }
+
+    public getWisperBeamSize(): number {
+        return this.credentials.wisperBeamSize || 3;
+    }
+
+    public getWisperSilenceThreshold(): number {
+        return this.credentials.wisperSilenceThreshold || 1.5;
     }
 
     public getTavilyApiKey(): string | undefined {
@@ -225,7 +240,7 @@ export class CredentialsManager {
         console.log('[CredentialsManager] Google Service Account path updated');
     }
 
-    public setSttProvider(provider: 'none' | 'google' | 'groq' | 'openai' | 'deepgram' | 'elevenlabs' | 'azure' | 'ibmwatson' | 'soniox' | 'natively' | 'local'): void {
+    public setSttProvider(provider: 'none' | 'google' | 'groq' | 'openai' | 'deepgram' | 'elevenlabs' | 'azure' | 'ibmwatson' | 'soniox' | 'natively' | 'local' | 'wisper'): void {
         this.credentials.sttProvider = provider;
         this.saveCredentials();
         console.log(`[CredentialsManager] STT Provider set to: ${provider}`);
@@ -309,6 +324,14 @@ export class CredentialsManager {
         this.credentials.sonioxApiKey = key;
         this.saveCredentials();
         console.log('[CredentialsManager] Soniox API Key updated');
+    }
+
+    public setWisperServerConfig(baseUrl: string, beamSize: number, silenceThreshold: number): void {
+        this.credentials.wisperServerUrl = baseUrl.trim() || 'https://192.168.1.111:3000';
+        this.credentials.wisperBeamSize = Math.max(1, Math.min(5, Math.round(beamSize || 3)));
+        this.credentials.wisperSilenceThreshold = Math.max(0.5, Math.min(3, silenceThreshold || 1.5));
+        this.saveCredentials();
+        console.log(`[CredentialsManager] Wisper server config updated: ${this.credentials.wisperServerUrl}`);
     }
 
     public setTavilyApiKey(key: string): void {

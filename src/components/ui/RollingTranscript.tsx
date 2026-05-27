@@ -5,7 +5,7 @@ import { categorizeSttError, type SttErrorCategory } from '../../lib/sttErrorMap
 import ChannelCard from './ChannelCard';
 
 interface ChannelStatus {
-    status: 'connected' | 'reconnecting' | 'failed';
+    status: 'connected' | 'reconnecting' | 'failed' | 'paused';
     error?: string;
     provider?: string;
 }
@@ -39,7 +39,7 @@ const RollingTranscript: React.FC<RollingTranscriptProps> = ({
 
     const anyFailed = intStatus === 'failed' || micStatus === 'failed';
     const anyReconnecting = intStatus === 'reconnecting' || micStatus === 'reconnecting';
-    const isNormal = !anyFailed && !anyReconnecting && micStatus === 'connected';
+    const isNormal = !anyFailed;
 
     const intErrorCategory: SttErrorCategory | null = (intStatus === 'failed' && intError)
         ? categorizeSttError(intError)
@@ -70,9 +70,7 @@ const RollingTranscript: React.FC<RollingTranscriptProps> = ({
 
     const stateSurface: React.CSSProperties = anyFailed
         ? { background: 'linear-gradient(180deg, rgba(220,38,38,0.12) 0%, rgba(220,38,38,0.04) 50%, transparent 100%)' }
-        : anyReconnecting
-            ? { background: 'linear-gradient(180deg, rgba(202,138,4,0.10) 0%, rgba(202,138,4,0.025) 50%, transparent 100%)' }
-            : {};
+        : {};
 
     return (
         <div className="relative w-full">
@@ -86,7 +84,6 @@ const RollingTranscript: React.FC<RollingTranscriptProps> = ({
                 }}
             >
                 {anyFailed && <div className="absolute inset-0 bg-red-500/10 stt-pulse-red" />}
-                {anyReconnecting && !anyFailed && <div className="absolute inset-0 bg-amber-500/10 stt-pulse-amber" />}
                 {/* 90% centered content */}
                 <div className="w-[90%] mx-auto pt-2">
                     <div
@@ -108,19 +105,11 @@ const RollingTranscript: React.FC<RollingTranscriptProps> = ({
                             </span>
                         )}
 
-                        {anyReconnecting && !anyFailed && (
-                            <span className="flex items-center justify-center w-full text-[12px] leading-7 stt-state-enter">
-                                <span className="text-amber-400/70 font-medium tracking-wide">
-                                    Reconnecting
-                                </span>
-                            </span>
-                        )}
-
                         </div>
                 </div>
 
                 {/* Error chips row — both channels visible */}
-                {(anyFailed || anyReconnecting) && (
+                {anyFailed && (
                     <div className="relative w-[90%] mx-auto">
                         <span className="flex items-center justify-center w-full text-[12px] leading-7 pl-3 stt-state-enter gap-3">
                             {/* Interviewer chip */}

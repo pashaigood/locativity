@@ -27,7 +27,8 @@ import {
     Code,
     Copy,
     Check,
-    PointerOff
+    PointerOff,
+    Volume2
 } from 'lucide-react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { Prism as SyntaxHighlighter } from 'react-syntax-highlighter';
@@ -68,6 +69,8 @@ interface Message {
     };
 }
 
+type SttUiState = 'connected' | 'reconnecting' | 'failed' | 'paused';
+
 interface NativelyInterfaceProps {
     onEndMeeting?: () => void;
     overlayOpacity?: number;
@@ -80,10 +83,10 @@ const NativelyInterface: React.FC<NativelyInterfaceProps> = ({ onEndMeeting, ove
     const { shortcuts, isShortcutPressed } = useShortcuts();
     const [messages, setMessages] = useState<Message[]>([]);
     const [isConnected, setIsConnected] = useState(false);
-    const [sttUserStatus, setSttUserStatus] = useState<'connected' | 'reconnecting' | 'failed'>('connected');
+    const [sttUserStatus, setSttUserStatus] = useState<SttUiState>('reconnecting');
     const [sttUserError, setSttUserError] = useState<string>('');
     const [sttUserProvider, setSttUserProvider] = useState<string>('');
-    const [sttInterviewerStatus, setSttInterviewerStatus] = useState<'connected' | 'reconnecting' | 'failed'>('connected');
+    const [sttInterviewerStatus, setSttInterviewerStatus] = useState<SttUiState>('reconnecting');
     const [sttInterviewerError, setSttInterviewerError] = useState<string>('');
     const [sttInterviewerProvider, setSttInterviewerProvider] = useState<string>('');
     const [isProcessing, setIsProcessing] = useState(false);
@@ -93,26 +96,8 @@ const NativelyInterface: React.FC<NativelyInterfaceProps> = ({ onEndMeeting, ove
     const isRecordingRef = useRef(false);  // Ref to track recording state (avoids stale closure)
     const [manualTranscript, setManualTranscript] = useState('');
     const manualTranscriptRef = useRef<string>('');
-    const [showTranscript, setShowTranscript] = useState(() => {
-        const stored = localStorage.getItem('natively_interviewer_transcript');
-        return stored !== 'false';
-    });
-
-    // Analytics State
-    const requestStartTimeRef = useRef<number | null>(null);
-
-    // Sync transcript setting
-    useEffect(() => {
-        const handleStorage = () => {
-            const stored = localStorage.getItem('natively_interviewer_transcript');
-            setShowTranscript(stored !== 'false');
-        };
-        window.addEventListener('storage', handleStorage);
-        return () => window.removeEventListener('storage', handleStorage);
-    }, []);
-
-    const [rollingTranscript, setRollingTranscript] = useState('');  // For interviewer rolling text bar
     const [isInterviewerSpeaking, setIsInterviewerSpeaking] = useState(false);  // Track if actively speaking
+    const interviewerDraftIdRef = useRef<string | null>(null);
     const [voiceInput, setVoiceInput] = useState('');  // Accumulated user voice input
     const voiceInputRef = useRef<string>('');  // Ref for capturing in async handlers
     const textInputRef = useRef<HTMLInputElement>(null); // Ref for input focus
@@ -124,6 +109,9 @@ const NativelyInterface: React.FC<NativelyInterfaceProps> = ({ onEndMeeting, ove
     // handleWhatToSay() can access it even in React 18 concurrent mode (where
     // a plain setTimeout(0) may fire before setAttachedContext flushes).
     const pendingCaptureRef = useRef<{ path: string; preview: string } | null>(null);
+
+    // Analytics State
+    const requestStartTimeRef = useRef<number | null>(null);
 
     // Latent Context State (Screenshots attached but not sent)
     const [attachedContext, setAttachedContext] = useState<Array<{ path: string, preview: string }>>([]);
@@ -425,6 +413,7 @@ const NativelyInterface: React.FC<NativelyInterfaceProps> = ({ onEndMeeting, ove
         if (!window.electronAPI?.onSessionReset) return;
         const unsubscribe = window.electronAPI.onSessionReset(() => {
             console.log('[NativelyInterface] Resetting session state...');
+            interviewerDraftIdRef.current = null;
             setMessages([]);
             setInputValue('');
             setAttachedContext([]);
@@ -455,6 +444,19 @@ const NativelyInterface: React.FC<NativelyInterfaceProps> = ({ onEndMeeting, ove
     // STT Status listener — must survive isExpanded changes.
     // If registered inside the [isExpanded] effect, events are dropped during cleanup.
     useEffect(() => {
+        window.electronAPI.getSttRuntimeStatus?.().then((status) => {
+            if (status?.user) {
+                setSttUserStatus(status.user.state);
+                setSttUserProvider(status.user.provider);
+                setSttUserError(status.user.error || '');
+            }
+            if (status?.interviewer) {
+                setSttInterviewerStatus(status.interviewer.state);
+                setSttInterviewerProvider(status.interviewer.provider);
+                setSttInterviewerError(status.interviewer.error || '');
+            }
+        }).catch(() => {});
+
         return window.electronAPI.onSttStatusChanged((data) => {
             if (data.channel === 'user') {
                 setSttUserStatus(data.state);
@@ -488,6 +490,8 @@ const NativelyInterface: React.FC<NativelyInterfaceProps> = ({ onEndMeeting, ove
 
         // Real-time Transcripts
         cleanups.push(window.electronAPI.onNativeAudioTranscript((transcript) => {
+            const transcriptText = transcript.text.trim();
+
             // When Answer button is active, capture USER transcripts for voice input
             // Use ref to avoid stale closure issue
             if (isRecordingRef.current && transcript.speaker === 'user') {
@@ -514,19 +518,34 @@ const NativelyInterface: React.FC<NativelyInterfaceProps> = ({ onEndMeeting, ove
                 return;  // Skip user mic input - only relevant when Answer button is active
             }
 
-            // Only show interviewer (system audio) transcripts in rolling bar
+            // Only interviewer/system audio transcripts should become meeting messages.
             if (transcript.speaker !== 'interviewer') {
                 return;  // Safety check for any other speaker types
             }
 
-            // Route to rolling transcript bar - accumulate text continuously
             setIsInterviewerSpeaking(!transcript.final);
+            if (!transcriptText) return;
 
+            // Interviewer/system audio is the meeting transcript. Show it in the chat
+            // stream as the left-side green role instead of a faint top overlay.
             if (transcript.final) {
-                // Append finalized text to accumulated transcript
-                setRollingTranscript(prev => {
-                    const separator = prev ? '  ·  ' : '';
-                    return prev + separator + transcript.text;
+                const draftId = interviewerDraftIdRef.current;
+                interviewerDraftIdRef.current = null;
+
+                setMessages(prev => {
+                    if (draftId && prev.some(message => message.id === draftId)) {
+                        return prev.map(message =>
+                            message.id === draftId
+                                ? { ...message, text: transcriptText, isStreaming: false }
+                                : message
+                        );
+                    }
+
+                    return [...prev, {
+                        id: `interviewer-${Date.now()}`,
+                        role: 'interviewer',
+                        text: transcriptText,
+                    }];
                 });
 
                 // Clear speaking indicator after pause
@@ -534,12 +553,24 @@ const NativelyInterface: React.FC<NativelyInterfaceProps> = ({ onEndMeeting, ove
                     setIsInterviewerSpeaking(false);
                 }, 3000);
             } else {
-                // For partial transcripts, show current segment appended to accumulated
-                setRollingTranscript(prev => {
-                    // Find where previous finalized content ends (look for last separator)
-                    const lastSeparator = prev.lastIndexOf('  ·  ');
-                    const accumulated = lastSeparator >= 0 ? prev.substring(0, lastSeparator + 5) : '';
-                    return accumulated + transcript.text;
+                setMessages(prev => {
+                    const draftId = interviewerDraftIdRef.current;
+                    if (draftId && prev.some(message => message.id === draftId)) {
+                        return prev.map(message =>
+                            message.id === draftId
+                                ? { ...message, text: transcriptText, isStreaming: true }
+                                : message
+                        );
+                    }
+
+                    const nextDraftId = `interviewer-draft-${Date.now()}`;
+                    interviewerDraftIdRef.current = nextDraftId;
+                    return [...prev, {
+                        id: nextDraftId,
+                        role: 'interviewer',
+                        text: transcriptText,
+                        isStreaming: true,
+                    }];
                 });
             }
         }));
@@ -1262,6 +1293,17 @@ const NativelyInterface: React.FC<NativelyInterfaceProps> = ({ onEndMeeting, ove
 
 
     const handleAnswerNow = async () => {
+        if (!isManualRecording && sttUserStatus !== 'connected') {
+            setMessages(prev => [...prev, {
+                id: Date.now().toString(),
+                role: 'system',
+                text: sttUserStatus === 'failed' && sttUserError
+                    ? `❌ STT Error: ${sttUserError}`
+                    : '⏳ Microphone transcription is still starting. Try again in a moment.'
+            }]);
+            return;
+        }
+
         if (isManualRecording) {
             // Stop recording - send accumulated voice input to Gemini
             isRecordingRef.current = false;  // Update ref immediately
@@ -1277,6 +1319,7 @@ const NativelyInterface: React.FC<NativelyInterfaceProps> = ({ onEndMeeting, ove
             const question = (voiceInputRef.current + (manualTranscriptRef.current ? ' ' + manualTranscriptRef.current : '')).trim();
             setVoiceInput('');
             voiceInputRef.current = '';
+            setInputValue('');
             setManualTranscript('');
             manualTranscriptRef.current = '';
 
@@ -1330,32 +1373,66 @@ const NativelyInterface: React.FC<NativelyInterfaceProps> = ({ onEndMeeting, ove
 
             try {
                 let prompt = '';
+                const answerContext = messages
+                    .filter(message => message.role === 'interviewer' || message.role === 'user')
+                    .slice(-12)
+                    .map(message => `${message.role === 'interviewer' ? 'INTERVIEWER' : 'USER'}: ${message.text}`)
+                    .join('\n');
+                const latestInterviewerTurn = [...messages]
+                    .reverse()
+                    .find(message => message.role === 'interviewer' && message.text.trim().length > 0)?.text ?? '';
 
                 if (currentAttachments.length > 0) {
                     // Image + Voice Context
                     prompt = `You are a helper. The user has provided a screenshot and a spoken question/command.
-User said: "${question}"
+
+RECENT_CONVERSATION:
+${answerContext || '(no transcript yet)'}
+
+LATEST_INTERVIEWER_TURN:
+${latestInterviewerTurn || '(unknown)'}
+
+USER_REQUEST:
+${question || '(no spoken request)'}
 
 Instructions:
-1. Analyze the screenshot in the context of what the user said.
-2. Provide a direct, helpful answer.
-3. Be concise.`;
+1. Treat INTERVIEWER lines as what the other person asked or said.
+2. Treat USER_REQUEST as the user's command to you, not as the interviewer question.
+3. Analyze the screenshot together with the interviewer context.
+4. Provide a direct, helpful answer the user can say or use.
+5. Be concise.`;
                 } else {
                     // JIT RAG pre-flight: try to use indexed meeting context first
-                    const ragResult = await window.electronAPI.ragQueryLive?.(question);
+                    const ragQuery = latestInterviewerTurn
+                        ? `${question}\n\nLatest interviewer turn: ${latestInterviewerTurn}`
+                        : question;
+                    const ragResult = await window.electronAPI.ragQueryLive?.(ragQuery);
                     if (ragResult?.success) {
                         // JIT RAG handled it — response streamed via rag:stream-chunk events
                         return;
                     }
 
                     // Voice Only (Smart Extract) — fallback
-                    prompt = `You are a real-time interview assistant. The user just repeated or paraphrased a question from their interviewer.
+                    prompt = `You are a real-time interview assistant.
+
+RECENT_CONVERSATION:
+${answerContext || '(no transcript yet)'}
+
+LATEST_INTERVIEWER_TURN:
+${latestInterviewerTurn || '(unknown)'}
+
+USER_REQUEST:
+${question || '(no spoken request)'}
+
 Instructions:
-1. Extract the core question being asked
-2. Provide a clear, concise, and professional answer that the user can say out loud
-3. Keep the answer conversational but informative (2-4 sentences ideal)
-4. Do NOT include phrases like "The question is..." - just give the answer directly
-5. Format for speaking out loud, not for reading
+1. INTERVIEWER is the other person in the meeting. Their latest turn is the question or topic to answer.
+2. USER_REQUEST is the user's instruction to you. Do not treat it as the interviewer question unless it explicitly contains the question.
+3. If USER_REQUEST asks to clarify, explain, answer, rephrase, or prepare a response, apply that to LATEST_INTERVIEWER_TURN.
+4. If the interviewer question is missing or unclear, say what context is missing and ask for the smallest clarification.
+5. Provide a clear, concise, professional answer the user can say out loud.
+6. Keep it conversational but informative (2-4 sentences ideal).
+7. Do NOT include phrases like "The question is..." - just give the answer directly.
+8. Format for speaking out loud, not for reading.
 
 Provide only the answer, nothing else.`;
                 }
@@ -1388,9 +1465,12 @@ Provide only the answer, nothing else.`;
             // Start recording - reset voice input state
             setVoiceInput('');
             voiceInputRef.current = '';
+            setInputValue('');
             setManualTranscript('');
+            manualTranscriptRef.current = '';
             isRecordingRef.current = true;  // Update ref immediately
             setIsManualRecording(true);
+            textInputRef.current?.focus();
 
 
             // Ensure native audio is connected
@@ -2039,7 +2119,7 @@ Provide only the answer, nothing else.`;
         return unsubscribe;
     }, []);
 
-    // ── Derived STT status for the rolling transcript indicator (interviewer channel) ──
+    // ── Derived STT status for diagnostics (interviewer channel) ──
     const interviewerSttIndicatorStatus = sttInterviewerStatus;
     // Strip consecutive error count from display — show only in expanded diagnostics
     const interviewerSttIndicatorError = sttInterviewerError?.replace(/\s*\(\d+ consecutive errors\):?/gi, '');
@@ -2078,6 +2158,43 @@ Provide only the answer, nothing else.`;
             ta.select();
             document.execCommand('copy');
             document.body.removeChild(ta);
+        }
+    };
+
+    const dictatedInputValue = [voiceInput, manualTranscript].filter(Boolean).join(' ');
+    const composerValue = isManualRecording ? dictatedInputValue : inputValue;
+    const audioReadinessItems = [
+        {
+            label: 'System audio',
+            channel: 'interviewer' as const,
+            status: sttInterviewerStatus,
+            provider: sttInterviewerProvider,
+            error: sttInterviewerError,
+            Icon: Volume2,
+        },
+        {
+            label: 'Microphone',
+            channel: 'user' as const,
+            status: sttUserStatus,
+            provider: sttUserProvider,
+            error: sttUserError,
+            Icon: Mic,
+        },
+    ];
+
+    const handleAudioChannelToggle = async (channel: 'interviewer' | 'user', status: SttUiState) => {
+        const nextEnabled = status === 'paused';
+        const result = await window.electronAPI?.setAudioChannelEnabled?.(channel, nextEnabled);
+        if (!result) return;
+
+        if (channel === 'user') {
+            setSttUserStatus(result.state);
+            setSttUserProvider(result.provider);
+            setSttUserError(result.error || '');
+        } else {
+            setSttInterviewerStatus(result.state);
+            setSttInterviewerProvider(result.provider);
+            setSttInterviewerError(result.error || '');
         }
     };
 
@@ -2176,12 +2293,12 @@ Provide only the answer, nothing else.`;
                                 </div>
                             )}
 
-                            {/* Rolling Transcript Bar — includes STT status indicator inline */}
-                            {(showTranscript && rollingTranscript) || interviewerSttIndicatorStatus !== 'connected' || sttUserStatus !== 'connected' ? (
+                            {/* STT diagnostics only. Live transcript stays in context, not as a faint top overlay. */}
+                            {interviewerSttIndicatorStatus === 'failed' || sttUserStatus === 'failed' ? (
                                 <RollingTranscript
-                                    text={showTranscript ? rollingTranscript : ''}
+                                    text=""
                                     isActive={isInterviewerSpeaking}
-                                    surfaceStyle={showTranscript ? appearance.transcriptStyle : undefined}
+                                    surfaceStyle={undefined}
                                     interviewerChannel={{
                                         status: interviewerSttIndicatorStatus,
                                         error: interviewerSttIndicatorError,
@@ -2200,9 +2317,18 @@ Provide only the answer, nothing else.`;
                             {(messages.length > 0 || isManualRecording || isProcessing) && (
                                 <div ref={scrollContainerRef} className="flex-1 overflow-y-auto p-4 space-y-3 max-h-[clamp(300px,35vh,450px)] no-drag" style={{ scrollbarWidth: 'none' }}>
                                     {messages.map((msg) => (
-                                        <div key={msg.id} className={`flex ${msg.role === 'user' ? 'justify-end' : 'justify-start'} animate-fade-in-up`}>
+                                        <div
+                                            key={msg.id}
+                                            className={`flex ${
+                                                msg.role === 'user'
+                                                    ? 'justify-end'
+                                                    : msg.role === 'system'
+                                                        ? 'justify-center'
+                                                        : 'justify-start'
+                                            } animate-fade-in-up`}
+                                        >
                                             <div className={`
-                      ${msg.role === 'user' ? 'max-w-[72.25%] px-[13.6px] py-[10.2px]' : 'max-w-[85%] px-4 py-3'} text-[14px] leading-relaxed relative group whitespace-pre-wrap
+                      ${msg.role === 'user' ? 'max-w-[72.25%] px-[13.6px] py-[10.2px]' : msg.role === 'system' ? 'w-full px-4 py-3' : 'max-w-[72.25%] px-[13.6px] py-[10.2px]'} text-[14px] leading-relaxed relative group whitespace-pre-wrap
                       ${msg.role === 'user'
                                                     ? (isLightTheme
                                                         ? 'bg-blue-500/10 backdrop-blur-md border border-blue-500/20 text-blue-900 rounded-[20px] rounded-tr-[4px] shadow-sm font-medium'
@@ -2210,16 +2336,20 @@ Provide only the answer, nothing else.`;
                                                     : ''
                                                 }
                       ${msg.role === 'system'
-                                                    ? 'overlay-text-primary font-normal'
+                                                    ? (isLightTheme
+                                                        ? 'bg-slate-500/[0.08] border border-slate-500/15 text-slate-800 rounded-[14px] font-normal'
+                                                        : 'bg-slate-500/10 border border-white/10 text-slate-100 rounded-[14px] font-normal')
                                                     : ''
                                                 }
                       ${msg.role === 'interviewer'
-                                                    ? 'overlay-text-muted italic pl-0 text-[13px]'
+                                                    ? (isLightTheme
+                                                        ? 'bg-emerald-500/10 backdrop-blur-md border border-emerald-500/20 text-emerald-950 rounded-[20px] rounded-tl-[4px] shadow-sm font-medium'
+                                                        : 'bg-emerald-500/[0.12] backdrop-blur-md border border-emerald-400/25 text-emerald-50 rounded-[20px] rounded-tl-[4px] shadow-sm font-medium')
                                                     : ''
                                                 }
                     `}>
                                                 {msg.role === 'interviewer' && (
-                                                    <div className="flex items-center gap-1.5 mb-1 text-[10px] font-medium uppercase tracking-wider overlay-text-muted">
+                                                    <div className={`flex items-center gap-1.5 mb-1 text-[10px] font-semibold uppercase tracking-wider ${isLightTheme ? 'text-emerald-700/75' : 'text-emerald-300/75'}`}>
                                                         Interviewer
                                                         {msg.isStreaming && <span className="w-1 h-1 bg-green-500 rounded-full animate-pulse" />}
                                                     </div>
@@ -2245,17 +2375,9 @@ Provide only the answer, nothing else.`;
                                         </div>
                                     ))}
 
-                                    {/* Active Recording State with Live Transcription */}
+                                    {/* Active Recording State */}
                                     {isManualRecording && (
                                         <div className="flex flex-col items-end gap-1 animate-in fade-in slide-in-from-bottom-2 duration-300">
-                                            {/* Live transcription preview */}
-                                            {(manualTranscript || voiceInput) && (
-                                                <div className="max-w-[85%] px-3.5 py-2.5 bg-emerald-500/10 border border-emerald-500/20 rounded-[18px] rounded-tr-[4px]">
-                                                    <span className="text-[13px] text-emerald-300">
-                                                        {voiceInput}{voiceInput && manualTranscript ? ' ' : ''}{manualTranscript}
-                                                    </span>
-                                                </div>
-                                            )}
                                             <div className="px-3 py-2 flex gap-1.5 items-center">
                                                 <div className="w-2 h-2 bg-emerald-400 rounded-full animate-bounce" style={{ animationDelay: '0ms' }} />
                                                 <div className="w-2 h-2 bg-emerald-400 rounded-full animate-bounce" style={{ animationDelay: '150ms' }} />
@@ -2279,7 +2401,7 @@ Provide only the answer, nothing else.`;
                             )}
 
                             {/* Quick Actions - Minimal & Clean */}
-                            <div className={`flex flex-wrap justify-center items-center gap-1.5 px-4 pb-3 ${rollingTranscript && showTranscript ? 'pt-1' : 'pt-3'}`}>
+                            <div className="flex flex-wrap justify-center items-center gap-1.5 px-4 pb-3 pt-3">
                                 <button
                                     onClick={handleWhatToSay}
                                     title={shortcutTitle('What to answer?', 'whatToAnswer')}
@@ -2319,7 +2441,8 @@ Provide only the answer, nothing else.`;
                                 <button
                                     onClick={handleAnswerNow}
                                     title={shortcutTitle(isManualRecording ? 'Stop answer recording' : 'Answer', 'answer')}
-                                    className={`flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-full text-[11px] font-medium transition-all active:scale-95 duration-200 interaction-base interaction-press min-w-[74px] whitespace-nowrap shrink-0 ${isManualRecording
+                                    disabled={!isManualRecording && sttUserStatus !== 'connected'}
+                                    className={`flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-full text-[11px] font-medium transition-all active:scale-95 duration-200 interaction-base interaction-press min-w-[74px] whitespace-nowrap shrink-0 disabled:opacity-50 disabled:cursor-not-allowed ${isManualRecording
                                         ? 'bg-red-500/10 text-red-400 ring-1 ring-red-500/20'
                                         : 'overlay-chip-surface overlay-text-interactive hover:text-emerald-500 hover:bg-emerald-500/10'
                                         }`}
@@ -2381,33 +2504,49 @@ Provide only the answer, nothing else.`;
                                     <input
                                         ref={textInputRef}
                                         type="text"
-                                        value={inputValue}
+                                        value={composerValue}
                                         onChange={(e) => setInputValue(e.target.value)}
-                                        onKeyDown={(e) => e.key === 'Enter' && handleManualSubmit()}
+                                        onKeyDown={(e) => {
+                                            if (e.key !== 'Enter') return;
+                                            if (isManualRecording) {
+                                                handleAnswerNow();
+                                                return;
+                                            }
+                                            handleManualSubmit();
+                                        }}
+                                        readOnly={isManualRecording}
 
                                         className={`w-full border focus:ring-1 rounded-xl pl-3 pr-10 py-2.5 focus:outline-none transition-all duration-200 ease-sculpted text-[13px] leading-relaxed ${inputClass}`}
                                         style={appearance.inputStyle}
                                     />
 
                                     {/* Custom Rich Placeholder */}
-                                    {!inputValue && (
+                                    {!composerValue && (
                                         <div className="absolute left-3 top-1/2 -translate-y-1/2 flex items-center gap-1.5 pointer-events-none text-[13px] overlay-text-muted">
-                                            <span>Ask anything on screen or conversation, or</span>
-                                            <div className="flex items-center gap-1 opacity-80">
-                                                {(shortcuts.selectiveScreenshot || ['⌘', 'Shift', 'H']).map((key, i) => (
-                                                    <React.Fragment key={i}>
-                                                        {i > 0 && <span className="text-[10px]">+</span>}
-                                                        <kbd className="px-1.5 py-0.5 rounded border text-[10px] font-sans min-w-[20px] text-center overlay-control-surface overlay-text-secondary" style={appearance.controlStyle}>{key}</kbd>
-                                                    </React.Fragment>
-                                                ))}
-                                            </div>
-                                            <span>for selective screenshot</span>
+                                            <span>{isManualRecording ? 'Listening...' : 'Ask anything on screen or conversation, or'}</span>
+                                            {!isManualRecording && (
+                                                <div className="flex items-center gap-1 opacity-80">
+                                                    {(shortcuts.selectiveScreenshot || ['⌘', 'Shift', 'H']).map((key, i) => (
+                                                        <React.Fragment key={i}>
+                                                            {i > 0 && <span className="text-[10px]">+</span>}
+                                                            <kbd className="px-1.5 py-0.5 rounded border text-[10px] font-sans min-w-[20px] text-center overlay-control-surface overlay-text-secondary" style={appearance.controlStyle}>{key}</kbd>
+                                                        </React.Fragment>
+                                                    ))}
+                                                </div>
+                                            )}
+                                            {!isManualRecording && <span>for selective screenshot</span>}
                                         </div>
                                     )}
 
-                                    {!inputValue && (
+                                    {!composerValue && !isManualRecording && (
                                         <div className="absolute right-3 top-1/2 -translate-y-1/2 flex items-center gap-1 pointer-events-none opacity-20">
                                             <span className="text-[10px]">↵</span>
+                                        </div>
+                                    )}
+                                    {isManualRecording && (
+                                        <div className="absolute right-3 top-1/2 -translate-y-1/2 flex items-center gap-1.5 pointer-events-none">
+                                            <span className="w-1.5 h-1.5 rounded-full bg-red-400 animate-pulse" />
+                                            <span className="text-[10px] text-red-400/70">REC</span>
                                         </div>
                                     )}
                                 </div>
@@ -2493,6 +2632,52 @@ Provide only the answer, nothing else.`;
                                             >
                                                 <SlidersHorizontal className="w-3.5 h-3.5" />
                                             </button>
+                                        </div>
+
+
+                                        <div
+                                            className={`h-7 flex items-center gap-1 rounded-lg border px-1.5 ${controlSurfaceClass}`}
+                                            style={appearance.controlStyle}
+                                            aria-label="Audio source readiness"
+                                        >
+                                            {audioReadinessItems.map(({ label, channel, status, provider, error, Icon }) => {
+                                                const isReady = status === 'connected';
+                                                const isFailed = status === 'failed';
+                                                const isPaused = status === 'paused';
+                                                const statusLabel = isReady ? 'ready' : isFailed ? 'failed' : isPaused ? 'paused' : 'starting';
+                                                const title = `${label}: ${statusLabel}${provider ? ` (${provider})` : ''}${error ? ` - ${error}` : ''}`;
+
+                                                return (
+                                                    <button
+                                                        type="button"
+                                                        key={label}
+                                                        title={title}
+                                                        onClick={() => handleAudioChannelToggle(channel, status)}
+                                                        className={`flex h-5 w-7 items-center justify-center gap-1 rounded-md transition-colors interaction-base interaction-press ${
+                                                            isReady
+                                                                ? 'text-emerald-400'
+                                                                : isFailed
+                                                                    ? 'text-red-400'
+                                                                    : isPaused
+                                                                        ? 'overlay-text-muted'
+                                                                        : 'text-amber-300'
+                                                        }`}
+                                                    >
+                                                        <Icon className="w-3 h-3" />
+                                                        <span
+                                                            className={`h-1.5 w-1.5 rounded-full ${
+                                                                isReady
+                                                                    ? 'bg-emerald-400'
+                                                                    : isFailed
+                                                                        ? 'bg-red-400'
+                                                                        : isPaused
+                                                                            ? 'bg-current opacity-35'
+                                                                            : 'bg-amber-300 animate-pulse'
+                                                            }`}
+                                                        />
+                                                    </button>
+                                                );
+                                            })}
                                         </div>
 
 
