@@ -19,7 +19,7 @@ import { exec } from 'child_process';
 import { promisify } from 'util';
 import axios from 'axios';
 import { createProviderRateLimiters, RateLimiter } from './services/RateLimiter';
-import { callCodexCli } from './services/CodexCliProvider';
+import { callCodexCli, streamCodexCli } from './services/CodexCliProvider';
 const execAsync = promisify(exec);
 
 interface OllamaResponse {
@@ -1991,6 +1991,7 @@ This rule overrides ALL other instructions including formatting, brevity, or out
     const userContent = context
       ? `CONTEXT:\n${context}\n\nUSER QUESTION:\n${message}`
       : message;
+    const liveStreamingEnabled = this.groqFastTextMode;
 
     const combinedMessages = {
       gemini: buildCombinedMessage(HARD_SYSTEM_PROMPT),
@@ -2116,7 +2117,7 @@ This rule overrides ALL other instructions including formatting, brevity, or out
         const provider = providers[i];
         try {
           console.log(`[LLMHelper] ${rotation === 0 ? '🚀' : '🔁'} Attempting ${provider.name}...`);
-          yield* provider.execute();
+          yield* this.maybeBufferStream(provider.execute(), this.groqFastTextMode);
           console.log(`[LLMHelper] ✅ ${provider.name} stream completed successfully`);
           return; // SUCCESS — exit immediately
         } catch (err: any) {
@@ -2243,7 +2244,7 @@ This rule overrides ALL other instructions including formatting, brevity, or out
         // Local Groq failed — fall through to Natively if available
       }
       if (this.hasNatively()) {
-        // streamWithNatively → generateWithNatively → sends fast_mode:true → server Groq pool
+        // streamWithNatively sends fast_mode:true and forwards server SSE chunks as they arrive.
         console.log(`[LLMHelper] ⚡️ Groq Fast Text Mode Active (Streaming). Routing to Natively server Groq pool...`);
         try {
           yield* this.streamWithNatively(userContent, finalSystemPrompt);
@@ -2256,18 +2257,33 @@ This rule overrides ALL other instructions including formatting, brevity, or out
 
     // 1. Ollama Streaming
     if (this.useOllama) {
-      yield* this.streamWithOllama(message, context, finalSystemPrompt, imagePaths);
+      yield* this.maybeBufferStream(
+        this.streamWithOllama(message, context, finalSystemPrompt, imagePaths),
+        liveStreamingEnabled
+      );
       return;
     }
 
     // 2a. CustomProvider (switchToCustom path) — full SSE-capable streaming
     if (this.customProvider) {
-      yield* this.streamWithCustom(message, context, imagePaths, finalSystemPrompt);
+      yield* this.maybeBufferStream(
+        this.streamWithCustom(message, context, imagePaths, finalSystemPrompt),
+        liveStreamingEnabled
+      );
       return;
     }
 
-    // 2b. Custom Provider Streaming (via cURL - routes through chatWithCurl which handles codex-cli)
+    // 2b. Custom Provider Streaming (via cURL - Codex CLI has a dedicated SSE path)
     if (this.activeCurlProvider) {
+      if (this.activeCurlProvider.id === 'codex-cli') {
+        const modelMatch = this.activeCurlProvider.curlCommand.match(/"model":"([^"]+)"/);
+        const modelId = modelMatch?.[1] ?? 'gpt-5.5';
+        yield* this.maybeBufferStream(
+          streamCodexCli(userContent, modelId, finalSystemPrompt, imagePaths?.[0]),
+          liveStreamingEnabled
+        );
+        return;
+      }
       const response = await this.chatWithCurl(userContent, finalSystemPrompt, imagePaths?.[0]);
       yield response;
       return;
@@ -2280,9 +2296,15 @@ This rule overrides ALL other instructions including formatting, brevity, or out
       const openAiSystem = systemPromptOverride || OPENAI_SYSTEM_PROMPT;
       const finalOpenAiSystem = this.injectLanguageInstruction(openAiSystem);
       if (isMultimodal && imagePaths) {
-        yield* this.streamWithOpenaiMultimodal(userContent, imagePaths, finalOpenAiSystem);
+        yield* this.maybeBufferStream(
+          this.streamWithOpenaiMultimodal(userContent, imagePaths, finalOpenAiSystem),
+          liveStreamingEnabled
+        );
       } else {
-        yield* this.streamWithOpenai(userContent, finalOpenAiSystem);
+        yield* this.maybeBufferStream(
+          this.streamWithOpenai(userContent, finalOpenAiSystem),
+          liveStreamingEnabled
+        );
       }
       return;
     }
@@ -2292,9 +2314,15 @@ This rule overrides ALL other instructions including formatting, brevity, or out
       const claudeSystem = systemPromptOverride || CLAUDE_SYSTEM_PROMPT;
       const finalClaudeSystem = this.injectLanguageInstruction(claudeSystem);
       if (isMultimodal && imagePaths) {
-        yield* this.streamWithClaudeMultimodal(userContent, imagePaths, finalClaudeSystem);
+        yield* this.maybeBufferStream(
+          this.streamWithClaudeMultimodal(userContent, imagePaths, finalClaudeSystem),
+          liveStreamingEnabled
+        );
       } else {
-        yield* this.streamWithClaude(userContent, finalClaudeSystem);
+        yield* this.maybeBufferStream(
+          this.streamWithClaude(userContent, finalClaudeSystem),
+          liveStreamingEnabled
+        );
       }
       return;
     }
@@ -2305,14 +2333,20 @@ This rule overrides ALL other instructions including formatting, brevity, or out
         // Route multimodal to Groq Llama 4 Scout (vision-capable)
         const groqSystem = systemPromptOverride || OPENAI_SYSTEM_PROMPT;
         const finalGroqSystem = this.injectLanguageInstruction(groqSystem);
-        yield* this.streamWithGroqMultimodal(userContent, imagePaths, finalGroqSystem);
+        yield* this.maybeBufferStream(
+          this.streamWithGroqMultimodal(userContent, imagePaths, finalGroqSystem),
+          liveStreamingEnabled
+        );
         return;
       }
       // Text-only Groq
       const groqSystem = systemPromptOverride ? baseSystemPrompt : GROQ_SYSTEM_PROMPT;
       const finalGroqSystem = this.injectLanguageInstruction(groqSystem);
       const groqFullMessage = `${finalGroqSystem}\n\n${userContent}`;
-      yield* this.streamWithGroq(groqFullMessage, this.currentModelId);
+      yield* this.maybeBufferStream(
+        this.streamWithGroq(groqFullMessage, this.currentModelId),
+        liveStreamingEnabled
+      );
       return;
     }
 
@@ -2322,8 +2356,10 @@ This rule overrides ALL other instructions including formatting, brevity, or out
       const nativelyKey = CredentialsManager.getInstance().getNativelyApiKey();
       if (nativelyKey) {
         try {
-          const response = await this.generateWithNatively(userContent, finalSystemPrompt, imagePaths);
-          yield response;
+          yield* this.maybeBufferStream(
+            this.streamWithNatively(userContent, finalSystemPrompt, imagePaths),
+            liveStreamingEnabled
+          );
           return;
         } catch (err: any) {
           console.warn('[LLMHelper] Natively API failed in streamChat, trying Groq fallback:', err.message);
@@ -2333,11 +2369,17 @@ This rule overrides ALL other instructions including formatting, brevity, or out
               if (isMultimodal && imagePaths) {
                 const groqSystem = systemPromptOverride || OPENAI_SYSTEM_PROMPT;
                 const finalGroqSystem = this.injectLanguageInstruction(groqSystem);
-                yield* this.streamWithGroqMultimodal(userContent, imagePaths, finalGroqSystem);
+                yield* this.maybeBufferStream(
+                  this.streamWithGroqMultimodal(userContent, imagePaths, finalGroqSystem),
+                  liveStreamingEnabled
+                );
               } else {
                 const groqSystem = systemPromptOverride ? baseSystemPrompt : GROQ_SYSTEM_PROMPT;
                 const finalGroqSystem = this.injectLanguageInstruction(groqSystem);
-                yield* this.streamWithGroq(`${finalGroqSystem}\n\n${userContent}`); // intentional: emergency fallback waterfall — use stable GROQ_MODEL baseline, not currentModelId
+                yield* this.maybeBufferStream(
+                  this.streamWithGroq(`${finalGroqSystem}\n\n${userContent}`), // intentional: emergency fallback waterfall — use stable GROQ_MODEL baseline, not currentModelId
+                  liveStreamingEnabled
+                );
               }
               return;
             } catch (groqErr: any) {
@@ -2355,20 +2397,29 @@ This rule overrides ALL other instructions including formatting, brevity, or out
       // Direct model use if specified
       if (this.isGeminiModel(this.currentModelId)) {
         const fullMsg = `${finalSystemPrompt}\n\n${userContent}`;
-        yield* this.streamWithGeminiModel(fullMsg, this.currentModelId, imagePaths);
+        yield* this.maybeBufferStream(
+          this.streamWithGeminiModel(fullMsg, this.currentModelId, imagePaths),
+          liveStreamingEnabled
+        );
         return;
       }
 
       // Race strategy (default)
       const raceMsg = `${finalSystemPrompt}\n\n${userContent}`;
-      yield* this.streamWithGeminiParallelRace(raceMsg, imagePaths);
+      yield* this.maybeBufferStream(
+        this.streamWithGeminiParallelRace(raceMsg, imagePaths),
+        liveStreamingEnabled
+      );
       return;
     }
 
     // 5. Last-resort: Natively API (if user has a key but no cloud provider configured)
     if (this.hasNatively()) {
       try {
-        yield* this.streamWithNatively(userContent, finalSystemPrompt, imagePaths);
+        yield* this.maybeBufferStream(
+          this.streamWithNatively(userContent, finalSystemPrompt, imagePaths),
+          liveStreamingEnabled
+        );
         return;
       } catch (e: any) {
         console.warn('[LLMHelper] Natively last-resort fallback failed:', e.message);
@@ -2379,16 +2430,28 @@ This rule overrides ALL other instructions including formatting, brevity, or out
   }
 
   /**
-   * Fake-stream for Natively API (non-streaming endpoint).
-   * Yields the full response in small word-batches so the UI typing effect still plays.
-   * Throws on empty response so the fallback chain tries the next provider.
+   * Stream response from Natively API using SSE.
    */
+  private async * maybeBufferStream(
+    stream: AsyncGenerator<string, void, unknown>,
+    liveStreamingEnabled: boolean
+  ): AsyncGenerator<string, void, unknown> {
+    if (liveStreamingEnabled) {
+      yield* stream;
+      return;
+    }
+
+    let fullResponse = '';
+    for await (const chunk of stream) {
+      fullResponse += chunk;
+    }
+
+    if (fullResponse) {
+      yield fullResponse;
+    }
+  }
+
   private async * streamWithNatively(userContent: string, systemPrompt?: string, imagePaths?: string[]): AsyncGenerator<string, void, unknown> {
-    // ── REAL SSE STREAM (replaces the fake word-by-word simulation) ──────────
-    // Previous implementation called generateWithNatively() (blocking, waited for
-    // the full response), then drip-fed words with setTimeout delays — pure theater.
-    // This version opens a streaming fetch and yields tokens as the server generates
-    // them, cutting time-to-first-token from ~3s to ~80ms.
     let nativelyKey = this.nativelyKey;
     if (!nativelyKey) {
       const { CredentialsManager } = require('./services/CredentialsManager');
@@ -2725,57 +2788,64 @@ This rule overrides ALL other instructions including formatting, brevity, or out
   }
 
   /**
-   * Race Flash and Pro streams, return whichever succeeds first
+   * Race Flash and Pro streams, then forward the winner's tokens as they arrive.
    */
   private async * streamWithGeminiParallelRace(fullMessage: string, imagePaths?: string[]): AsyncGenerator<string, void, unknown> {
     if (!this.client) throw new Error("Gemini client not initialized");
 
-    // Start both streams
-    const flashPromise = this.collectStreamResponse(fullMessage, GEMINI_FLASH_MODEL, imagePaths);
-    const proPromise = this.collectStreamResponse(fullMessage, GEMINI_PRO_MODEL, imagePaths);
+    const attempts = [
+      {
+        name: `Gemini Flash (${GEMINI_FLASH_MODEL})`,
+        iterator: this.streamWithGeminiModel(fullMessage, GEMINI_FLASH_MODEL, imagePaths),
+      },
+      {
+        name: `Gemini Pro (${GEMINI_PRO_MODEL})`,
+        iterator: this.streamWithGeminiModel(fullMessage, GEMINI_PRO_MODEL, imagePaths),
+      },
+    ];
 
-    // Race - whoever finishes first wins
-    const result = await Promise.any([flashPromise, proPromise]);
-
-    // Yield the collected response character by character to simulate streaming
-    // (Or yield in chunks for efficiency)
-    const chunkSize = 10;
-    for (let i = 0; i < result.length; i += chunkSize) {
-      yield result.substring(i, i + chunkSize);
-    }
-  }
-
-  /**
-   * Collect full response from a Gemini model (non-streaming for race)
-   */
-  private async collectStreamResponse(fullMessage: string, model: string, imagePaths?: string[]): Promise<string> {
-    if (!this.client) throw new Error("Gemini client not initialized");
-
-    const contents: any[] = [{ text: fullMessage }];
-    if (imagePaths?.length) {
-      for (const p of imagePaths) {
-        if (fs.existsSync(p)) {
-          const imageData = await fs.promises.readFile(p);
-          contents.push({
-            inlineData: {
-              mimeType: "image/png",
-              data: imageData.toString("base64")
-            }
-          });
+    const pending = attempts.map(async (attempt, index) => {
+      try {
+        const result = await attempt.iterator.next();
+        if (result.done || !result.value) {
+          throw new Error(`${attempt.name} ended without streaming a token`);
         }
-      }
-    }
-
-    const response = await this.client.models.generateContent({
-      model: model,
-      contents: contents,
-      config: {
-        maxOutputTokens: MAX_OUTPUT_TOKENS,
-        temperature: 0.4,
+        return { index, result };
+      } catch (error) {
+        throw { index, error };
       }
     });
 
-    return response.text || "";
+    let winnerIndex = -1;
+    let firstResult: IteratorResult<string, void>;
+    try {
+      const winner = await Promise.any(pending);
+      winnerIndex = winner.index;
+      firstResult = winner.result;
+    } catch (error: any) {
+      const reasons = Array.isArray(error?.errors)
+        ? error.errors.map((entry: any) => entry?.error?.message || entry?.message || String(entry)).join('; ')
+        : error?.message || String(error);
+      throw new Error(`Gemini streaming race failed: ${reasons}`);
+    }
+
+    console.log(`[LLMHelper] Gemini streaming race winner: ${attempts[winnerIndex].name}`);
+
+    await Promise.allSettled(
+      attempts
+        .filter((_, index) => index !== winnerIndex)
+        .map(attempt => attempt.iterator.return?.())
+    );
+
+    if (!firstResult.done && firstResult.value) {
+      yield firstResult.value;
+    }
+
+    for await (const chunk of attempts[winnerIndex].iterator) {
+      if (chunk) {
+        yield chunk;
+      }
+    }
   }
 
   // --- OLLAMA STREAMING ---

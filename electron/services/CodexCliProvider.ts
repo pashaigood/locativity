@@ -209,3 +209,106 @@ export function callCodexCli(
         req.end();
     });
 }
+
+/**
+ * Streaming variant used by the live assistant UI.
+ */
+export async function* streamCodexCli(
+    userMessage: string,
+    modelId: string,
+    systemPrompt?: string,
+    imagePath?: string,
+): AsyncGenerator<string, void, unknown> {
+    const cred = readCodexCredential();
+    if (!cred) {
+        throw new Error('No Codex CLI credentials found. Run `codex auth login` first.');
+    }
+
+    const accountId = extractAccountId(cred.accessToken);
+
+    const contentParts: unknown[] = [{ type: 'input_text', text: userMessage }];
+    if (imagePath) {
+        try {
+            const ext = path.extname(imagePath).toLowerCase().replace('.', '');
+            const mimeType = ext === 'jpg' || ext === 'jpeg' ? 'image/jpeg' : 'image/png';
+            const b64 = fs.readFileSync(imagePath).toString('base64');
+            contentParts.push({
+                type: 'input_image',
+                image_url: `data:${mimeType};base64,${b64}`,
+            });
+        } catch (e) {
+            console.warn('[CodexCliProvider] Failed to read image, sending text only:', e);
+        }
+    }
+
+    const bodyObj: Record<string, unknown> = {
+        model:        modelId,
+        store:        false,
+        stream:       true,
+        instructions: systemPrompt ?? '',
+        input:        [{ role: 'user', content: contentParts }],
+        text:         { verbosity: 'low' },
+        include:      ['reasoning.encrypted_content'],
+    };
+
+    const bodyBuf  = Buffer.from(JSON.stringify(bodyObj), 'utf8');
+    const platform = `${os.platform()} ${os.release()}; ${os.arch()}`;
+
+    const response = await new Promise<import('http').IncomingMessage>((resolve, reject) => {
+        const req = https.request(
+            {
+                hostname: CODEX_HOST,
+                path:     CODEX_URL_PATH,
+                method:   'POST',
+                headers:  {
+                    'Authorization':       `Bearer ${cred.accessToken}`,
+                    'chatgpt-account-id':  accountId,
+                    'originator':          'pi',
+                    'User-Agent':          `pi (${platform})`,
+                    'OpenAI-Beta':         'responses=experimental',
+                    'accept':              'text/event-stream',
+                    'content-type':        'application/json',
+                    'content-length':      bodyBuf.byteLength,
+                },
+            },
+            (res) => {
+                if (res.statusCode !== 200) {
+                    let errBody = '';
+                    res.on('data', (c: Buffer) => { errBody += c.toString('utf8'); });
+                    res.on('end', () =>
+                        reject(new Error(
+                            `Codex API ${res.statusCode}: ${errBody.slice(0, 400)}`,
+                        )),
+                    );
+                    return;
+                }
+                resolve(res);
+            },
+        );
+
+        req.on('error', reject);
+        req.write(bodyBuf);
+        req.end();
+    });
+
+    let buffer = '';
+    response.setEncoding('utf8');
+
+    for await (const chunk of response) {
+        buffer += String(chunk);
+
+        let idx = buffer.indexOf('\n\n');
+        while (idx !== -1) {
+            const block = buffer.slice(0, idx);
+            buffer = buffer.slice(idx + 2);
+            const text = parseSseChunk(block);
+            if (text) yield text;
+            idx = buffer.indexOf('\n\n');
+        }
+    }
+
+    if (buffer.trim()) {
+        const text = parseSseChunk(buffer);
+        if (text) yield text;
+    }
+}

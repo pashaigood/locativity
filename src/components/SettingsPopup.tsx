@@ -16,34 +16,8 @@ const SettingsPopup = () => {
 
     const isFirstRender = React.useRef(true);
 
-    const [hasStoredKey, setHasStoredKey] = useState<Record<string, boolean>>({});
-
-    // Load credentials func
-    const loadCredentials = async () => {
-        try {
-            // @ts-ignore
-            const creds = await window.electronAPI?.getStoredCredentials?.();
-            if (creds) {
-                setHasStoredKey({
-                    gemini: !!creds.hasGeminiKey,
-                    groq: !!creds.hasGroqKey,
-                    openai: !!creds.hasOpenaiKey,
-                    claude: !!creds.hasClaudeKey,
-                    natively: !!creds.hasNativelyKey
-                });
-            }
-        } catch (e) {
-            console.error("Failed to load settings:", e);
-        }
-    };
-
-    // Load Initial Data and refresh on focus
+    // Load initial profile/license data.
     useEffect(() => {
-        loadCredentials();
-        const handleFocus = () => loadCredentials();
-        window.addEventListener('focus', handleFocus);
-
-        // Load profile status
         const loadProfile = async () => {
             try {
                 // @ts-ignore
@@ -59,8 +33,6 @@ const SettingsPopup = () => {
 
         };
         loadProfile();
-
-        return () => window.removeEventListener('focus', handleFocus);
     }, []);
 
     // Fetch initial undetectable state from main process (source of truth)
@@ -221,8 +193,8 @@ const SettingsPopup = () => {
                 </div>
 
 
-                {/* Groq (Fast Text) Toggle — enabled with Groq key OR Natively API key */}
-                <div className={`flex items-center justify-between px-3 py-2 rounded-lg transition-colors duration-200 group ${!(hasStoredKey.groq || hasStoredKey.natively) ? 'opacity-50 grayscale cursor-not-allowed' : `${itemHoverClass} cursor-default`}`} title={!(hasStoredKey.groq || hasStoredKey.natively) ? "Requires Groq or Natively API key" : ""}>
+                {/* Fast Response Toggle */}
+                <div className={`flex items-center justify-between px-3 py-2 rounded-lg transition-colors duration-200 group ${itemHoverClass} cursor-default`}>
                     <div className="flex items-center gap-3">
                         <Zap
                             className={`w-4 h-4 transition-colors ${useGroqFastText ? 'text-orange-500' : iconInactiveClass}`}
@@ -232,11 +204,9 @@ const SettingsPopup = () => {
                     </div>
                     <button
                         onClick={() => {
-                            if (!(hasStoredKey.groq || hasStoredKey.natively)) return;
                             setUseGroqFastText(!useGroqFastText);
                         }}
                         className={`w-[30px] h-[18px] rounded-full p-[1.5px] transition-all duration-300 ease-spring active:scale-[0.92] ${useGroqFastText ? 'bg-orange-500 shadow-[0_2px_10px_rgba(249,115,22,0.3)]' : defaultToggleTrackClass}`}
-                        disabled={!(hasStoredKey.groq || hasStoredKey.natively)}
                     >
                         <div className={`w-[15px] h-[15px] rounded-full transition-transform duration-300 ease-spring ${toggleKnobClass} ${useGroqFastText ? 'translate-x-[12px]' : 'translate-x-0'}`} />
                     </button>
