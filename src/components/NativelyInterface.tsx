@@ -46,7 +46,7 @@ import { analytics, detectProviderType } from '../lib/analytics/analytics.servic
 import { useShortcuts } from '../hooks/useShortcuts';
 import type { ShortcutConfig } from '../hooks/useShortcuts';
 import { useResolvedTheme } from '../hooks/useResolvedTheme';
-import { getOverlayAppearance, OVERLAY_OPACITY_DEFAULT } from '../lib/overlayAppearance';
+import { clampOverlayOpacity, getOverlayAppearance, OVERLAY_OPACITY_DEFAULT } from '../lib/overlayAppearance';
 
 interface Message {
     id: string;
@@ -107,6 +107,15 @@ const NativelyInterface: React.FC<NativelyInterfaceProps> = ({ onEndMeeting, ove
     const lastFocusedAssistantRef = useRef<{ id: string | null; wasStreaming: boolean }>({ id: null, wasStreaming: false });
     const contentRef = useRef<HTMLDivElement>(null);
     const scrollContainerRef = useRef<HTMLDivElement>(null);
+    const overlayOpacityRef = useRef(overlayOpacity);
+    const [overlayPanelWidth, setOverlayPanelWidth] = useState(() => {
+        const stored = Number(localStorage.getItem('natively_overlay_panel_width'));
+        return Number.isFinite(stored) ? Math.min(Math.max(stored, 420), 1100) : 600;
+    });
+    const [overlayMessagesHeight, setOverlayMessagesHeight] = useState(() => {
+        const stored = Number(localStorage.getItem('natively_overlay_messages_height'));
+        return Number.isFinite(stored) ? Math.min(Math.max(stored, 260), 760) : 450;
+    });
     // Captures data from onCaptureAndProcess before the React state flush so
     // handleWhatToSay() can access it even in React 18 concurrent mode (where
     // a plain setTimeout(0) may fire before setAttachedContext flushes).
@@ -213,6 +222,53 @@ const NativelyInterface: React.FC<NativelyInterfaceProps> = ({ onEndMeeting, ove
     const quickActionClass = 'overlay-chip-surface overlay-text-interactive';
     const inputClass = `${isLightTheme ? 'focus:ring-black/10' : 'focus:ring-white/10'} overlay-input-surface overlay-input-text`;
     const controlSurfaceClass = 'overlay-control-surface overlay-text-interactive';
+    useEffect(() => {
+        overlayOpacityRef.current = overlayOpacity;
+    }, [overlayOpacity]);
+
+    const handleOverlayWheel = (event: React.WheelEvent<HTMLDivElement>) => {
+        if (!event.metaKey) return;
+
+        event.preventDefault();
+        event.stopPropagation();
+
+        const direction = event.deltaY > 0 ? -1 : 1;
+        const nextOpacity = clampOverlayOpacity(overlayOpacityRef.current + direction * 0.04);
+        overlayOpacityRef.current = nextOpacity;
+        localStorage.setItem('natively_overlay_opacity', String(nextOpacity));
+        window.electronAPI?.setOverlayOpacity?.(nextOpacity).catch(() => {});
+    };
+
+    const resizeOverlayPanel = (event: React.PointerEvent<HTMLDivElement>) => {
+        event.preventDefault();
+        event.stopPropagation();
+
+        const startX = event.clientX;
+        const startY = event.clientY;
+        const startWidth = overlayPanelWidth;
+        const startMessagesHeight = overlayMessagesHeight;
+        let latestWidth = startWidth;
+        let latestMessagesHeight = startMessagesHeight;
+
+        const onPointerMove = (moveEvent: PointerEvent) => {
+            const nextWidth = Math.min(Math.max(startWidth + moveEvent.clientX - startX, 420), 1100);
+            const nextMessagesHeight = Math.min(Math.max(startMessagesHeight + moveEvent.clientY - startY, 260), 760);
+            latestWidth = nextWidth;
+            latestMessagesHeight = nextMessagesHeight;
+            setOverlayPanelWidth(nextWidth);
+            setOverlayMessagesHeight(nextMessagesHeight);
+        };
+
+        const onPointerUp = () => {
+            window.removeEventListener('pointermove', onPointerMove);
+            window.removeEventListener('pointerup', onPointerUp);
+            localStorage.setItem('natively_overlay_panel_width', String(latestWidth));
+            localStorage.setItem('natively_overlay_messages_height', String(latestMessagesHeight));
+        };
+
+        window.addEventListener('pointermove', onPointerMove);
+        window.addEventListener('pointerup', onPointerUp, { once: true });
+    };
     const normalizeShortcutKey = (key: string) => {
         if (key.toLowerCase() === 'shift') return '⇧';
         return key;
@@ -2241,7 +2297,11 @@ Provide only the answer, nothing else.`;
     };
 
     return (
-        <div ref={contentRef} className="flex flex-col items-center w-fit mx-auto h-fit min-h-0 bg-transparent p-0 rounded-[24px] font-sans gap-2 overlay-text-primary">
+        <div
+            ref={contentRef}
+            onWheel={handleOverlayWheel}
+            className="flex flex-col items-center w-fit mx-auto h-fit min-h-0 bg-transparent p-0 rounded-[24px] font-sans gap-2 overlay-text-primary"
+        >
 
             <AnimatePresence>
                 {isExpanded && (
@@ -2261,8 +2321,11 @@ Provide only the answer, nothing else.`;
                             toggleShortcutLabel={formatShortcut('toggleVisibility')}
                         />
                         <div
-                            className={`relative w-[600px] max-w-full backdrop-blur-2xl border rounded-[24px] overflow-hidden flex flex-col draggable-area overlay-shell-surface ${overlayPanelClass}`}
-                            style={appearance.shellStyle}
+                            className={`relative max-w-full backdrop-blur-2xl border rounded-[24px] overflow-hidden flex flex-col draggable-area overlay-shell-surface ${overlayPanelClass}`}
+                            style={{
+                                ...appearance.shellStyle,
+                                width: overlayPanelWidth
+                            }}
                         >
 
 
@@ -2357,7 +2420,14 @@ Provide only the answer, nothing else.`;
 
                             {/* Chat History - Only show if there are messages OR active states */}
                             {(messages.length > 0 || isManualRecording || isProcessing) && (
-                                <div ref={scrollContainerRef} className="flex-1 overflow-y-auto p-4 space-y-3 max-h-[clamp(300px,35vh,450px)] no-drag" style={{ scrollbarWidth: 'none' }}>
+                                <div
+                                    ref={scrollContainerRef}
+                                    className="flex-1 overflow-y-auto p-4 space-y-3 no-drag"
+                                    style={{
+                                        scrollbarWidth: 'none',
+                                        maxHeight: overlayMessagesHeight
+                                    }}
+                                >
                                     {messages.map((msg) => (
                                         <div
                                             key={msg.id}
@@ -2775,6 +2845,15 @@ Provide only the answer, nothing else.`;
                                         <ArrowRight className="w-3.5 h-3.5" />
                                     </button>
                                 </div>
+                            </div>
+                            <div
+                                className="absolute bottom-1.5 right-1.5 z-[80] h-5 w-5 no-drag cursor-nwse-resize rounded-br-[18px] opacity-40 transition-opacity hover:opacity-90"
+                                onPointerDown={resizeOverlayPanel}
+                                title="Resize"
+                                aria-label="Resize overlay"
+                                style={{ cursor: 'nwse-resize' }}
+                            >
+                                <div className="absolute bottom-1 right-1 h-3 w-3 border-b-2 border-r-2 border-current overlay-text-muted" />
                             </div>
                         </div>
                     </motion.div>
