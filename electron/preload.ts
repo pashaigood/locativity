@@ -177,8 +177,10 @@ interface ElectronAPI {
   // CLI Auth (Claude / Codex — reads tokens already written by CLI tools)
   cliAuthGetStatus: () => Promise<{ success: boolean; status?: { claude: { found: boolean; expired: boolean; expiresAt?: number }; codex: { found: boolean; expired: boolean; expiresAt?: number } }; error?: string }>
   cliAuthUseClaude: (model?: string) => Promise<{ success: boolean; provider?: { id: string; name: string }; error?: string }>
-  cliAuthUseCodex:  (model?: string) => Promise<{ success: boolean; provider?: { id: string; name: string }; error?: string }>
+  cliAuthUseCodex:  (model?: string, reasoningEffort?: 'low' | 'medium' | 'high') => Promise<{ success: boolean; provider?: { id: string; name: string }; error?: string }>
   cliAuthListModels: (tool: 'claude' | 'codex') => Promise<{ success: boolean; models?: string[]; error?: string }>
+  cliAuthGetCodexConfig: () => Promise<{ success: boolean; model?: string; reasoningEffort?: 'low' | 'medium' | 'high'; error?: string }>
+  cliAuthSetCodexReasoning: (reasoningEffort: 'low' | 'medium' | 'high') => Promise<{ success: boolean; error?: string }>
 
   // Follow-up Email
   generateFollowupEmail: (input: any) => Promise<string>
@@ -918,8 +920,10 @@ contextBridge.exposeInMainWorld("electronAPI", {
   // CLI Auth
   cliAuthGetStatus: () => ipcRenderer.invoke('cli-auth:get-status'),
   cliAuthUseClaude: (model?: string) => ipcRenderer.invoke('cli-auth:use-claude', model),
-  cliAuthUseCodex:  (model?: string) => ipcRenderer.invoke('cli-auth:use-codex', model),
+  cliAuthUseCodex:  (model?: string, reasoningEffort?: 'low' | 'medium' | 'high') => ipcRenderer.invoke('cli-auth:use-codex', model, reasoningEffort),
   cliAuthListModels: (tool: 'claude' | 'codex') => ipcRenderer.invoke('cli-auth:list-models', tool),
+  cliAuthGetCodexConfig: () => ipcRenderer.invoke('cli-auth:get-codex-config'),
+  cliAuthSetCodexReasoning: (reasoningEffort: 'low' | 'medium' | 'high') => ipcRenderer.invoke('cli-auth:set-codex-reasoning', reasoningEffort),
 
   // Follow-up Email
   generateFollowupEmail: (input: any) => ipcRenderer.invoke('generate-followup-email', input),

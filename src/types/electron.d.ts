@@ -228,6 +228,8 @@ export interface ElectronAPI {
   setDefaultModel: (modelId: string) => Promise<{ success: boolean; error?: string }>;
   toggleModelSelector: (coords: { x: number; y: number }) => Promise<void>;
   forceRestartOllama: () => Promise<void>;
+  cliAuthGetCodexConfig: () => Promise<{ success: boolean; model?: string; reasoningEffort?: 'low' | 'medium' | 'high'; error?: string }>;
+  cliAuthSetCodexReasoning: (reasoningEffort: 'low' | 'medium' | 'high') => Promise<{ success: boolean; error?: string }>;
 
   // Settings Window
   toggleSettingsWindow: (coords?: { x: number; y: number }) => Promise<void>;

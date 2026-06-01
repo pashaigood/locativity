@@ -21,6 +21,7 @@ import os from 'os';
 import fs from 'fs';
 import path from 'path';
 import { readCodexCredential } from './CliCredentialReader';
+import type { CodexReasoningEffort } from './CredentialsManager';
 
 const CODEX_URL_PATH = '/backend-api/codex/responses';
 const CODEX_HOST     = 'chatgpt.com';
@@ -90,6 +91,7 @@ export function callCodexCli(
     modelId: string,
     systemPrompt?: string,
     imagePath?: string,
+    reasoningEffort: CodexReasoningEffort = 'medium',
 ): Promise<string> {
     return new Promise((resolve, reject) => {
         const cred = readCodexCredential();
@@ -128,6 +130,7 @@ export function callCodexCli(
             stream:       true,
             instructions: systemPrompt ?? '',   // required field — empty string is valid
             input:        [{ role: 'user', content: contentParts }],
+            reasoning:    { effort: reasoningEffort },
             text:         { verbosity: 'low' },
             include:      ['reasoning.encrypted_content'],
         };
@@ -218,6 +221,7 @@ export async function* streamCodexCli(
     modelId: string,
     systemPrompt?: string,
     imagePath?: string,
+    reasoningEffort: CodexReasoningEffort = 'medium',
 ): AsyncGenerator<string, void, unknown> {
     const cred = readCodexCredential();
     if (!cred) {
@@ -247,6 +251,7 @@ export async function* streamCodexCli(
         stream:       true,
         instructions: systemPrompt ?? '',
         input:        [{ role: 'user', content: contentParts }],
+        reasoning:    { effort: reasoningEffort },
         text:         { verbosity: 'low' },
         include:      ['reasoning.encrypted_content'],
     };

@@ -46,6 +46,17 @@ const ModelSelectorWindow = () => {
                 // 2b. CLI Auth Providers (claude-cli, codex-cli) — persisted when user activates in Settings
                 // @ts-ignore
                 const cliProviders: Array<{ id: string; name: string }> = await window.electronAPI?.getCliCurlProviders?.() || [];
+                const hasCodexCli = cliProviders.some(p => p.id === 'codex-cli');
+                let codexModels: string[] = [];
+                if (hasCodexCli) {
+                    try {
+                        // @ts-ignore
+                        const codexRes = await window.electronAPI?.cliAuthListModels?.('codex');
+                        codexModels = codexRes?.success && codexRes.models?.length ? codexRes.models : [];
+                    } catch {
+                        codexModels = [];
+                    }
+                }
 
                 // 3. Ollama
                 let ollamaModels: string[] = [];
@@ -100,6 +111,12 @@ const ModelSelectorWindow = () => {
 
                 // CLI Auth Providers (shown as 'custom' type so they appear in the Custom tab)
                 cliProviders.forEach((p) => {
+                    if (p.id === 'codex-cli' && codexModels.length > 0) {
+                        codexModels.forEach(model => {
+                            models.push({ id: `codex-cli:${model}`, name: model, type: 'custom', provider: 'cli' });
+                        });
+                        return;
+                    }
                     models.push({ id: p.id, name: p.name, type: 'custom', provider: 'cli' });
                 });
 

@@ -36,6 +36,16 @@ const CLAUDE_MODEL = "claude-sonnet-4-6"
 const MAX_OUTPUT_TOKENS = 65536
 const CLAUDE_MAX_OUTPUT_TOKENS = 64000
 
+function extractCodexModel(provider: CurlProvider): string {
+  const modelMatch = provider.curlCommand.match(/"model":"([^"]+)"/);
+  return modelMatch?.[1] ?? 'gpt-5.5';
+}
+
+function extractCodexReasoningEffort(provider: CurlProvider): 'low' | 'medium' | 'high' {
+  const effortMatch = provider.curlCommand.match(/"effort":"(low|medium|high)"/);
+  return effortMatch?.[1] as 'low' | 'medium' | 'high' || 'medium';
+}
+
 // Simple prompt for image analysis (not interview copilot - kept separate)
 const IMAGE_ANALYSIS_PROMPT = `Analyze concisely. Be direct. No markdown formatting. Return plain text only.`
 
@@ -232,6 +242,7 @@ export class LLMHelper {
     if (modelId === 'gemini-pro') targetModelId = GEMINI_PRO_MODEL;
     if (modelId === 'claude') targetModelId = CLAUDE_MODEL;
     if (modelId === 'llama') targetModelId = GROQ_MODEL;
+    if (modelId.startsWith('codex-cli:')) targetModelId = 'codex-cli';
 
     if (targetModelId.startsWith('ollama-')) {
       this.useOllama = true;
@@ -1408,9 +1419,13 @@ This rule overrides ALL other instructions including formatting, brevity, or out
     // Codex CLI: uses ChatGPT OAuth tokens which require special headers/SSE.
     // Standard curl approach hits Cloudflare. Use dedicated provider instead.
     if (this.activeCurlProvider.id === 'codex-cli') {
-      const modelMatch = this.activeCurlProvider.curlCommand.match(/"model":"([^"]+)"/);
-      const modelId = modelMatch?.[1] ?? 'gpt-5.5';
-      return callCodexCli(userMessage, modelId, systemPrompt, imagePath);
+      return callCodexCli(
+        userMessage,
+        extractCodexModel(this.activeCurlProvider),
+        systemPrompt,
+        imagePath,
+        extractCodexReasoningEffort(this.activeCurlProvider)
+      );
     }
 
     const { curlCommand, responsePath } = this.activeCurlProvider;
@@ -2225,35 +2240,7 @@ This rule overrides ALL other instructions including formatting, brevity, or out
     const userContent = context
       ? `CONTEXT:\n${context}\n\nUSER QUESTION:\n${message}`
       : message;
-
-    // GROQ FAST TEXT OVERRIDE (Text-Only)
-    // Two paths: local Groq key → call Groq directly; Natively API only → send fast_mode:true
-    // to the server so it routes to its internal Groq pool (llama-3.3-70b-versatile).
-    if (this.groqFastTextMode && !isMultimodal) {
-      if (this.groqClient) {
-        console.log(`[LLMHelper] ⚡️ Groq Fast Text Mode Active (Streaming). Routing to local Groq...`);
-        try {
-          const groqSystem = systemPromptOverride || GROQ_SYSTEM_PROMPT;
-          const finalGroqSystem = this.injectLanguageInstruction(groqSystem);
-          const groqFullMessage = `${finalGroqSystem}\n\n${userContent}`;
-          yield* this.streamWithGroq(groqFullMessage, this.currentModelId);
-          return;
-        } catch (e: any) {
-          console.warn("[LLMHelper] Groq Fast Text streaming failed, falling back:", e.message);
-        }
-        // Local Groq failed — fall through to Natively if available
-      }
-      if (this.hasNatively()) {
-        // streamWithNatively sends fast_mode:true and forwards server SSE chunks as they arrive.
-        console.log(`[LLMHelper] ⚡️ Groq Fast Text Mode Active (Streaming). Routing to Natively server Groq pool...`);
-        try {
-          yield* this.streamWithNatively(userContent, finalSystemPrompt);
-          return;
-        } catch (e: any) {
-          console.warn("[LLMHelper] Natively fast-mode failed, falling back:", e.message);
-        }
-      }
-    }
+    const liveStreamingEnabled = this.groqFastTextMode;
 
     // 1. Ollama Streaming
     if (this.useOllama) {
@@ -2276,10 +2263,14 @@ This rule overrides ALL other instructions including formatting, brevity, or out
     // 2b. Custom Provider Streaming (via cURL - Codex CLI has a dedicated SSE path)
     if (this.activeCurlProvider) {
       if (this.activeCurlProvider.id === 'codex-cli') {
-        const modelMatch = this.activeCurlProvider.curlCommand.match(/"model":"([^"]+)"/);
-        const modelId = modelMatch?.[1] ?? 'gpt-5.5';
         yield* this.maybeBufferStream(
-          streamCodexCli(userContent, modelId, finalSystemPrompt, imagePaths?.[0]),
+          streamCodexCli(
+            userContent,
+            extractCodexModel(this.activeCurlProvider),
+            finalSystemPrompt,
+            imagePaths?.[0],
+            extractCodexReasoningEffort(this.activeCurlProvider)
+          ),
           liveStreamingEnabled
         );
         return;
@@ -3122,6 +3113,7 @@ This rule overrides ALL other instructions including formatting, brevity, or out
 
   public getCurrentModel(): string {
     if (this.customProvider) return this.customProvider.id;
+    if (this.activeCurlProvider?.id === 'codex-cli') return `codex-cli:${extractCodexModel(this.activeCurlProvider)}`;
     if (this.activeCurlProvider) return this.activeCurlProvider.id;
     return this.useOllama ? this.ollamaModel : this.currentModelId;
   }

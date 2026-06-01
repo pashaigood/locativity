@@ -56,6 +56,13 @@ const SettingsPopup = () => {
     }, []);
 
     useEffect(() => {
+        window.electronAPI?.getGroqFastTextMode?.()
+            .then((result: { enabled: boolean }) => {
+                setUseGroqFastText(result.enabled);
+                localStorage.setItem('natively_groq_fast_text', String(result.enabled));
+            })
+            .catch(() => {});
+
         // Listen for changes from other windows (2-way sync)
         if (window.electronAPI?.onGroqFastTextChanged) {
             const unsubscribe = window.electronAPI.onGroqFastTextChanged((enabled: boolean) => {
@@ -70,24 +77,12 @@ const SettingsPopup = () => {
         // Skip initial render to avoid unnecessary IPC calls
         if (isFirstRender.current) {
             isFirstRender.current = false;
-            // Ensure backend is synced on mount (even if no change)
-            try {
-                // @ts-ignore
-                window.electronAPI?.invoke('set-groq-fast-text-mode', useGroqFastText);
-            } catch (e) {
-                console.error(e);
-            }
             return;
         }
 
         // Apply Groq Text Mode
         localStorage.setItem('natively_groq_fast_text', String(useGroqFastText));
-        try {
-            // @ts-ignore - electronAPI not typed in this file yet
-            window.electronAPI?.invoke('set-groq-fast-text-mode', useGroqFastText);
-        } catch (e) {
-            console.error(e);
-        }
+        window.electronAPI?.setGroqFastTextMode?.(useGroqFastText).catch(console.error);
     }, [useGroqFastText]);
 
     const [actionButtonMode, setActionButtonModeState] = useState<'recap' | 'brainstorm'>('recap');

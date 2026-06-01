@@ -15,7 +15,7 @@ import { execFileSync } from 'child_process';
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
-import type { CurlProvider } from './CredentialsManager';
+import type { CodexReasoningEffort, CurlProvider } from './CredentialsManager';
 
 // ── File paths ────────────────────────────────────────────────────────────────
 
@@ -208,7 +208,11 @@ export function buildClaudeCurlProvider(cred: CliCredential, model = 'claude-opu
  * format. This is how openclaw/openclaw does it (endpointClass "openai-codex",
  * host "chatgpt.com", api "openai-codex-responses").
  */
-export function buildCodexCurlProvider(cred: CliCredential, model = 'gpt-5.5'): CurlProvider {
+export function buildCodexCurlProvider(
+    cred: CliCredential,
+    model = 'gpt-5.5',
+    reasoningEffort: CodexReasoningEffort = 'medium',
+): CurlProvider {
     // NOTE: This curlCommand is NOT executed directly — the Codex CLI provider
     // uses CodexCliProvider.callCodexCli() instead (which handles the special
     // headers, SSE streaming, and account-id extraction that Cloudflare requires).
@@ -221,7 +225,7 @@ export function buildCodexCurlProvider(cred: CliCredential, model = 'gpt-5.5'): 
         `-H 'OpenAI-Beta: responses=experimental'`,
         `-H 'accept: text/event-stream'`,
         `-H 'Content-Type: application/json'`,
-        `--data '{"model":"${model}","stream":true,"input":[{"role":"user","content":"{{TEXT}}"}]}'`,
+        `--data '{"model":"${model}","stream":true,"reasoning":{"effort":"${reasoningEffort}"},"input":[{"role":"user","content":"{{TEXT}}"}]}'`,
     ].join(' \\\n  ');
 
     return {

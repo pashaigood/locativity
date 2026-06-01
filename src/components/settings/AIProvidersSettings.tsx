@@ -16,6 +16,8 @@ interface ModelOption {
     name: string;
 }
 
+type CodexReasoningEffort = 'low' | 'medium' | 'high';
+
 interface ModelSelectProps {
     value: string;
     options: ModelOption[];
@@ -105,6 +107,7 @@ export const AIProvidersSettings: React.FC = () => {
         claude: 'claude-opus-4-7',
         codex: 'gpt-5.5',
     });
+    const [codexReasoningEffort, setCodexReasoningEffort] = useState<CodexReasoningEffort>('medium');
 
     // --- Custom Providers ---
     const [customProviders, setCustomProviders] = useState<CustomProvider[]>([]);
@@ -188,13 +191,22 @@ export const AIProvidersSettings: React.FC = () => {
                             loadCliModels('codex');
                         }
                     }
+                    // @ts-ignore
+                    const codexConfig = await window.electronAPI?.cliAuthGetCodexConfig?.();
+                    if (codexConfig?.success) {
+                        if (codexConfig.model) {
+                            const codexModel = codexConfig.model;
+                            setCliModel(prev => ({ ...prev, codex: codexModel }));
+                        }
+                        if (codexConfig.reasoningEffort) setCodexReasoningEffort(codexConfig.reasoningEffort);
+                    }
                 } catch (_) {}
 
                 // Check if a CLI provider is currently active
                 try {
                     const llmCfg = await window.electronAPI?.getCurrentLlmConfig();
                     if (llmCfg?.model === 'claude-cli') setActiveCliTool('claude');
-                    else if (llmCfg?.model === 'codex-cli') setActiveCliTool('codex');
+                    else if (llmCfg?.model === 'codex-cli' || llmCfg?.model?.startsWith('codex-cli:')) setActiveCliTool('codex');
                 } catch (_) {}
 
             } catch (e) {
@@ -395,7 +407,7 @@ export const AIProvidersSettings: React.FC = () => {
             // @ts-ignore
             if (tool === 'claude') result = await window.electronAPI?.cliAuthUseClaude?.(model);
             // @ts-ignore
-            if (tool === 'codex')  result = await window.electronAPI?.cliAuthUseCodex?.(model);
+            if (tool === 'codex')  result = await window.electronAPI?.cliAuthUseCodex?.(model, codexReasoningEffort);
             if (result?.success) {
                 setActiveCliTool(tool);
                 // @ts-ignore
@@ -515,6 +527,10 @@ export const AIProvidersSettings: React.FC = () => {
                                 }
                             }
                             customProviders.forEach(p => opts.push({ id: p.id, name: p.name }));
+                            if (cliStatus?.codex?.found && !cliStatus.codex.expired) {
+                                const codexModels = cliModels.codex.length ? cliModels.codex : [cliModel.codex];
+                                codexModels.forEach(model => opts.push({ id: `codex-cli:${model}`, name: model }));
+                            }
                             ollamaModels.forEach(m => opts.push({ id: `ollama-${m}`, name: `${m} (Local)` }));
                             
                             if (defaultModel && !opts.find(o => o.id === defaultModel)) {
@@ -842,7 +858,8 @@ export const AIProvidersSettings: React.FC = () => {
                                 </button>
                             </div>
                             {canUse && (
-                                <div className="mt-3 pt-3 border-t border-border-subtle">
+                                <div className="mt-3 pt-3 border-t border-border-subtle space-y-3">
+                                    <div>
                                     <label className="block text-[10px] font-medium text-text-tertiary uppercase tracking-wide mb-1.5">Model</label>
                                     {modelsLoading ? (
                                         <div className="flex items-center gap-1.5 text-[10px] text-text-tertiary"><Loader2 size={10} className="animate-spin" /> Loading models…</div>
@@ -855,6 +872,30 @@ export const AIProvidersSettings: React.FC = () => {
                                             {models.map(m => <option key={m} value={m}>{m}</option>)}
                                         </select>
                                     )}
+                                    </div>
+                                    <div>
+                                        <label className="block text-[10px] font-medium text-text-tertiary uppercase tracking-wide mb-1.5">Reasoning Depth</label>
+                                        <div className="grid grid-cols-3 gap-1.5">
+                                            {(['low', 'medium', 'high'] as CodexReasoningEffort[]).map(effort => (
+                                                <button
+                                                    key={effort}
+                                                    type="button"
+                                                    onClick={async () => {
+                                                        setCodexReasoningEffort(effort);
+                                                        // @ts-ignore
+                                                        await window.electronAPI?.cliAuthSetCodexReasoning?.(effort);
+                                                    }}
+                                                    className={`rounded-lg border px-2 py-1.5 text-[11px] font-medium capitalize transition-colors ${
+                                                        codexReasoningEffort === effort
+                                                            ? 'border-blue-500/40 bg-blue-500/10 text-blue-400'
+                                                            : 'border-border-subtle bg-bg-input text-text-secondary hover:bg-bg-elevated hover:text-text-primary'
+                                                    }`}
+                                                >
+                                                    {effort}
+                                                </button>
+                                            ))}
+                                        </div>
+                                    </div>
                                 </div>
                             )}
                         </div>

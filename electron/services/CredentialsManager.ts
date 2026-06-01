@@ -22,6 +22,8 @@ export interface CurlProvider {
     responsePath: string; // e.g. "choices[0].message.content"
 }
 
+export type CodexReasoningEffort = 'low' | 'medium' | 'high';
+
 export interface StoredCredentials {
     geminiApiKey?: string;
     groqApiKey?: string;
@@ -58,6 +60,7 @@ export interface StoredCredentials {
     groqPreferredModel?: string;
     openaiPreferredModel?: string;
     claudePreferredModel?: string;
+    codexReasoningEffort?: CodexReasoningEffort;
     // Free trial state
     trialToken?:     string;   // server-issued signed token (natively_trial_…)
     trialExpiresAt?: string;   // ISO timestamp — local copy for startup check
@@ -196,6 +199,11 @@ export class CredentialsManager {
     }
     public getDefaultModel(): string {
         return this.credentials.defaultModel || 'gemini-3.1-flash-lite-preview';
+    }
+
+    public getCodexReasoningEffort(): CodexReasoningEffort {
+        const effort = this.credentials.codexReasoningEffort;
+        return effort === 'low' || effort === 'medium' || effort === 'high' ? effort : 'medium';
     }
 
     public getNativelyApiKey(): string | undefined {
@@ -356,6 +364,12 @@ export class CredentialsManager {
         this.credentials.defaultModel = model;
         this.saveCredentials();
         console.log(`[CredentialsManager] Default Model set to: ${model}`);
+    }
+
+    public setCodexReasoningEffort(effort: CodexReasoningEffort): void {
+        this.credentials.codexReasoningEffort = effort;
+        this.saveCredentials();
+        console.log(`[CredentialsManager] Codex reasoning effort set to: ${effort}`);
     }
 
     public setNativelyApiKey(key: string): void {

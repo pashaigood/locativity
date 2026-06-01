@@ -70,6 +70,7 @@ interface Message {
 }
 
 type SttUiState = 'connected' | 'reconnecting' | 'failed' | 'paused';
+type CodexReasoningEffort = 'low' | 'medium' | 'high';
 
 interface NativelyInterfaceProps {
     onEndMeeting?: () => void;
@@ -191,6 +192,7 @@ const NativelyInterface: React.FC<NativelyInterfaceProps> = ({ onEndMeeting, ove
 
     // Model Selection State
     const [currentModel, setCurrentModel] = useState<string>('gemini-3-flash-preview');
+    const [codexReasoningEffort, setCodexReasoningEffort] = useState<CodexReasoningEffort>('medium');
 
     // Dynamic Action Button Mode (Recap vs Brainstorm)
     const [actionButtonMode, setActionButtonMode] = useState<'recap' | 'brainstorm'>('recap');
@@ -227,12 +229,12 @@ const NativelyInterface: React.FC<NativelyInterfaceProps> = ({ onEndMeeting, ove
     }, [overlayOpacity]);
 
     const handleOverlayWheel = (event: React.WheelEvent<HTMLDivElement>) => {
-        if (!event.metaKey) return;
+        if (!event.metaKey || !event.shiftKey) return;
 
         event.preventDefault();
         event.stopPropagation();
 
-        const direction = event.deltaY > 0 ? -1 : 1;
+        const direction = event.deltaY > 0 ? 1 : -1;
         const nextOpacity = clampOverlayOpacity(overlayOpacityRef.current + direction * 0.04);
         overlayOpacityRef.current = nextOpacity;
         localStorage.setItem('natively_overlay_opacity', String(nextOpacity));
@@ -325,6 +327,13 @@ const NativelyInterface: React.FC<NativelyInterfaceProps> = ({ onEndMeeting, ove
                 })
                 .catch((err: any) => console.error("Failed to fetch default model:", err));
         }
+        window.electronAPI?.cliAuthGetCodexConfig?.()
+            .then((result: { success?: boolean; reasoningEffort?: CodexReasoningEffort }) => {
+                if (result?.success && result.reasoningEffort) {
+                    setCodexReasoningEffort(result.reasoningEffort);
+                }
+            })
+            .catch(() => {});
     }, []);
 
     const handleModelSelect = (modelId: string) => {
@@ -332,6 +341,25 @@ const NativelyInterface: React.FC<NativelyInterfaceProps> = ({ onEndMeeting, ove
         // Session-only: update runtime but don't persist as default
         window.electronAPI.setModel(modelId)
             .catch((err: any) => console.error("Failed to set model:", err));
+    };
+
+    const formatModelLabel = (modelId: string) => {
+        if (modelId.startsWith('codex-cli:')) return modelId.slice('codex-cli:'.length);
+        if (modelId === 'codex-cli') return 'gpt-5.5';
+        if (modelId.startsWith('ollama-')) return modelId.replace('ollama-', '');
+        if (modelId === 'gemini-3.1-flash-lite-preview') return 'Gemini 3.1 Flash';
+        if (modelId === 'gemini-3.1-pro-preview') return 'Gemini 3.1 Pro';
+        if (modelId === 'llama-3.3-70b-versatile') return 'Groq Llama 3.3';
+        if (modelId === 'gpt-5.4') return 'GPT 5.4';
+        if (modelId === 'claude-sonnet-4-6') return 'Sonnet 4.6';
+        return modelId;
+    };
+
+    const cycleCodexReasoningEffort = async () => {
+        const order: CodexReasoningEffort[] = ['low', 'medium', 'high'];
+        const nextEffort = order[(order.indexOf(codexReasoningEffort) + 1) % order.length];
+        setCodexReasoningEffort(nextEffort);
+        await window.electronAPI?.cliAuthSetCodexReasoning?.(nextEffort).catch(() => {});
     };
 
     // Listen for default model changes from Settings
@@ -2692,22 +2720,41 @@ Provide only the answer, nothing else.`;
                                             `}
                                             style={appearance.controlStyle}
                                         >
-                                            <span className="truncate min-w-0 flex-1">
-                                                {(() => {
-                                                    const m = currentModel;
-                                                    if (m.startsWith('ollama-')) return m.replace('ollama-', '');
-                                                    if (m === 'gemini-3.1-flash-lite-preview') return 'Gemini 3.1 Flash';
-                                                    if (m === 'gemini-3.1-pro-preview') return 'Gemini 3.1 Pro';
-                                                    if (m === 'llama-3.3-70b-versatile') return 'Groq Llama 3.3';
-                                                    if (m === 'gpt-5.4') return 'GPT 5.4';
-                                                    if (m === 'claude-sonnet-4-6') return 'Sonnet 4.6';
-                                                    return m;
-                                                })()}
-                                            </span>
-                                            <ChevronDown size={14} className="shrink-0 transition-transform" />
-                                        </button>
+	                                            <span className="truncate min-w-0 flex-1">
+	                                                {formatModelLabel(currentModel)}
+	                                            </span>
+	                                            <ChevronDown size={14} className="shrink-0 transition-transform" />
+	                                        </button>
 
-                                        <div className="w-px h-3 mx-1" style={appearance.dividerStyle} />
+	                                        {currentModel.startsWith('codex-cli') && (
+	                                            <button
+	                                                type="button"
+	                                                onClick={cycleCodexReasoningEffort}
+	                                                title={`Codex reasoning: ${codexReasoningEffort}`}
+	                                                className={`
+	                                                    flex h-8 w-10 items-center justify-center gap-1.5 rounded-lg border
+	                                                    text-[11px] font-bold uppercase transition-colors
+	                                                    interaction-base interaction-press
+	                                                    ${controlSurfaceClass}
+	                                                `}
+	                                                style={appearance.controlStyle}
+	                                            >
+	                                                <span
+	                                                    className={`h-2.5 w-2.5 rounded-full ${
+	                                                        codexReasoningEffort === 'low'
+	                                                            ? 'bg-emerald-400'
+	                                                            : codexReasoningEffort === 'medium'
+	                                                                ? 'bg-amber-400'
+	                                                                : 'bg-rose-400'
+	                                                    }`}
+	                                                />
+	                                                <span className="overlay-text-secondary">
+	                                                    {codexReasoningEffort[0]}
+	                                                </span>
+	                                            </button>
+	                                        )}
+
+	                                        <div className="w-px h-3 mx-1" style={appearance.dividerStyle} />
 
                                         <div className="relative">
                                             <button

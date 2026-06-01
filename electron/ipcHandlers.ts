@@ -1399,6 +1399,17 @@ export function initializeIpcHandlers(appState: AppState): void {
   // Read OAuth tokens that CLI tools (claude, codex) have already written to disk.
   // No Device Flow or PKCE needed — the user just runs `claude auth login` once.
 
+  const parseCodexModelSelection = (modelId: string) => {
+    if (!modelId.startsWith('codex-cli:')) return null;
+    const model = modelId.slice('codex-cli:'.length).trim();
+    return model || 'gpt-5.5';
+  };
+
+  const extractCodexModelFromProvider = (provider: any) => {
+    const modelMatch = String(provider?.curlCommand || '').match(/"model":"([^"]+)"/);
+    return modelMatch?.[1] || 'gpt-5.5';
+  };
+
   /** Returns which CLI tools are installed and whether their tokens are still valid */
   safeHandle("cli-auth:get-status", async () => {
     try {
@@ -1480,6 +1491,51 @@ export function initializeIpcHandlers(appState: AppState): void {
     }
   });
 
+  safeHandle("cli-auth:get-codex-config", async () => {
+    try {
+      const { CredentialsManager } = require('./services/CredentialsManager');
+      const cm = CredentialsManager.getInstance();
+      const provider = cm.getCurlProviders().find((p: any) => p.id === 'codex-cli');
+      return {
+        success: true,
+        model: extractCodexModelFromProvider(provider),
+        reasoningEffort: cm.getCodexReasoningEffort(),
+      };
+    } catch (error: any) {
+      return { success: false, error: error.message };
+    }
+  });
+
+  safeHandle("cli-auth:set-codex-reasoning", async (_, reasoningEffort: 'low' | 'medium' | 'high') => {
+    try {
+      if (!['low', 'medium', 'high'].includes(reasoningEffort)) {
+        return { success: false, error: 'Invalid Codex reasoning effort' };
+      }
+      const { CredentialsManager } = require('./services/CredentialsManager');
+      const cm = CredentialsManager.getInstance();
+      cm.setCodexReasoningEffort(reasoningEffort);
+
+      const provider = cm.getCurlProviders().find((p: any) => p.id === 'codex-cli');
+      if (provider) {
+        const { readCodexCredential, buildCodexCurlProvider } = require('./services/CliCredentialReader');
+        const cred = readCodexCredential();
+        if (cred && Date.now() < cred.expiresAt - 60_000) {
+          const model = extractCodexModelFromProvider(provider);
+          const updatedProvider = buildCodexCurlProvider(cred, model, reasoningEffort);
+          cm.saveCurlProvider(updatedProvider);
+          const llmHelper = appState.processingHelper.getLLMHelper();
+          if (llmHelper.getCurrentModel().startsWith('codex-cli')) {
+            llmHelper.switchToCurl(updatedProvider);
+          }
+        }
+      }
+
+      return { success: true };
+    } catch (error: any) {
+      return { success: false, error: error.message };
+    }
+  });
+
   /**
    * Read the Claude CLI token and switch LLMHelper to use it via the Anthropic API.
    * Requires the user to have run `claude auth login` first.
@@ -1518,9 +1574,10 @@ export function initializeIpcHandlers(appState: AppState): void {
    * Read the Codex CLI token and switch LLMHelper to use it via the OpenAI API.
    * Requires the user to have run `codex auth login` first.
    */
-  safeHandle("cli-auth:use-codex", async (_, model?: string) => {
+  safeHandle("cli-auth:use-codex", async (_, model?: string, reasoningEffort?: 'low' | 'medium' | 'high') => {
     try {
       const { readCodexCredential, buildCodexCurlProvider } = require('./services/CliCredentialReader');
+      const { CredentialsManager } = require('./services/CredentialsManager');
       const cred = readCodexCredential();
       if (!cred) {
         return { success: false, error: 'Codex CLI credentials not found. Run `codex auth login` first.' };
@@ -1528,18 +1585,19 @@ export function initializeIpcHandlers(appState: AppState): void {
       if (Date.now() >= cred.expiresAt - 60_000) {
         return { success: false, error: 'Codex CLI token is expired. Run `codex auth login` to refresh.' };
       }
-      const curlProvider = buildCodexCurlProvider(cred, model);
+      const cm = CredentialsManager.getInstance();
+      const effort = reasoningEffort || cm.getCodexReasoningEffort();
+      cm.setCodexReasoningEffort(effort);
+      const curlProvider = buildCodexCurlProvider(cred, model, effort);
       const llmHelper = appState.processingHelper.getLLMHelper();
       llmHelper.switchToCurl(curlProvider);
       // Persist provider + make it the default so it survives restarts
-      const { CredentialsManager } = require('./services/CredentialsManager');
-      const cm = CredentialsManager.getInstance();
       cm.saveCurlProvider(curlProvider);
-      cm.setDefaultModel(curlProvider.id);
+      cm.setDefaultModel(`codex-cli:${model || 'gpt-5.5'}`);
       appState.getIntelligenceManager().initializeLLMs();
       // Notify all windows so NativelyInterface updates its model display
       BrowserWindow.getAllWindows().forEach(win => {
-        if (!win.isDestroyed()) win.webContents.send('model-changed', curlProvider.id);
+        if (!win.isDestroyed()) win.webContents.send('model-changed', `codex-cli:${model || 'gpt-5.5'}`);
       });
       return { success: true, provider: { id: curlProvider.id, name: curlProvider.name } };
     } catch (error: any) {
@@ -2262,13 +2320,24 @@ export function initializeIpcHandlers(appState: AppState): void {
       const llmHelper = appState.processingHelper.getLLMHelper();
       const { CredentialsManager } = require('./services/CredentialsManager');
       const cm = CredentialsManager.getInstance();
+      const codexModel = parseCodexModelSelection(modelId);
+      let runtimeModelId = modelId;
+
+      if (codexModel) {
+        const { readCodexCredential, buildCodexCurlProvider } = require('./services/CliCredentialReader');
+        const cred = readCodexCredential();
+        if (!cred) return { success: false, error: 'Codex CLI credentials not found. Run `codex auth login` first.' };
+        if (Date.now() >= cred.expiresAt - 60_000) return { success: false, error: 'Codex CLI token is expired. Run `codex auth login` to refresh.' };
+        cm.saveCurlProvider(buildCodexCurlProvider(cred, codexModel, cm.getCodexReasoningEffort()));
+        runtimeModelId = 'codex-cli';
+      }
 
       // Get all providers (Curl + Custom)
       const curlProviders = cm.getCurlProviders();
       const legacyProviders = cm.getCustomProviders() || [];
       const allProviders = [...curlProviders, ...legacyProviders];
 
-      llmHelper.setModel(modelId, allProviders);
+      llmHelper.setModel(runtimeModelId, allProviders);
 
       // Close the selector window if open
       appState.modelSelectorWindowHelper.hideWindow();
@@ -2292,6 +2361,18 @@ export function initializeIpcHandlers(appState: AppState): void {
     try {
       const { CredentialsManager } = require('./services/CredentialsManager');
       const cm = CredentialsManager.getInstance();
+      const codexModel = parseCodexModelSelection(modelId);
+      let runtimeModelId = modelId;
+
+      if (codexModel) {
+        const { readCodexCredential, buildCodexCurlProvider } = require('./services/CliCredentialReader');
+        const cred = readCodexCredential();
+        if (!cred) return { success: false, error: 'Codex CLI credentials not found. Run `codex auth login` first.' };
+        if (Date.now() >= cred.expiresAt - 60_000) return { success: false, error: 'Codex CLI token is expired. Run `codex auth login` to refresh.' };
+        cm.saveCurlProvider(buildCodexCurlProvider(cred, codexModel, cm.getCodexReasoningEffort()));
+        runtimeModelId = 'codex-cli';
+      }
+
       cm.setDefaultModel(modelId);
 
       // Also update the runtime model
@@ -2299,7 +2380,7 @@ export function initializeIpcHandlers(appState: AppState): void {
       const curlProviders = cm.getCurlProviders();
       const legacyProviders = cm.getCustomProviders() || [];
       const allProviders = [...curlProviders, ...legacyProviders];
-      llmHelper.setModel(modelId, allProviders);
+      llmHelper.setModel(runtimeModelId, allProviders);
 
       // Close the selector window if open
       appState.modelSelectorWindowHelper.hideWindow();
@@ -2323,7 +2404,12 @@ export function initializeIpcHandlers(appState: AppState): void {
     try {
       const { CredentialsManager } = require('./services/CredentialsManager');
       const cm = CredentialsManager.getInstance();
-      return { model: cm.getDefaultModel() };
+      const model = cm.getDefaultModel();
+      if (model === 'codex-cli') {
+        const provider = cm.getCurlProviders().find((p: any) => p.id === 'codex-cli');
+        return { model: `codex-cli:${extractCodexModelFromProvider(provider)}` };
+      }
+      return { model };
     } catch (error: any) {
       console.error("Error getting default model:", error);
       return { model: 'gemini-3.1-flash-lite-preview' };
